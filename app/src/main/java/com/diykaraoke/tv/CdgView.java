@@ -20,6 +20,13 @@ public class CdgView extends View implements Choreographer.FrameCallback {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF dst = new RectF();
     private boolean running;
+    private boolean transparent;
+
+    /** See-through mode for background videos. Call before start(). */
+    public void setTransparent(boolean t) {
+        transparent = t;
+        setBackgroundColor(t ? Color.TRANSPARENT : Color.BLACK);
+    }
 
     public CdgView(Context c) {
         super(c);
@@ -29,6 +36,7 @@ public class CdgView extends View implements Choreographer.FrameCallback {
     public void start(CdgDecoder d, Clock c) {
         decoder = d;
         clock = c;
+        decoder.transparentBackground = transparent;
         decoder.reset();
         decoder.advanceTo(0);
         bitmap.setPixels(decoder.pixels, 0, CdgDecoder.WIDTH, 0, 0, CdgDecoder.WIDTH, CdgDecoder.HEIGHT);
@@ -64,7 +72,8 @@ public class CdgView extends View implements Choreographer.FrameCallback {
     @Override
     protected void onDraw(Canvas canvas) {
         CdgDecoder d = decoder;
-        canvas.drawColor(d != null ? d.getBorderColor() : Color.BLACK);
+        if (transparent) canvas.drawColor(Color.argb(70, 0, 0, 0)); // slight dim so lyrics stay readable
+        else canvas.drawColor(d != null ? d.getBorderColor() : Color.BLACK);
         if (d == null) return;
         float w = getWidth(), h = getHeight();
         float aspect = (float) CdgDecoder.WIDTH / CdgDecoder.HEIGHT;

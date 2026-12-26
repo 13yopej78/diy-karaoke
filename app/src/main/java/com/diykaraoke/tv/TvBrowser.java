@@ -103,6 +103,7 @@ public class TvBrowser extends LinearLayout {
         menuButton("🕘  Played history", () -> go(this::showHistory));
         menuButton("▶  YouTube search", () -> go(this::showYouTube));
         menuButton("📁  Song folders", () -> go(this::showFolders));
+        menuButton("🎞  Background videos", () -> go(this::showBackground));
         menuButton("📱  Phone address", () -> go(this::showAddress));
         menuButton("✕  Close", host::closeBrowser);
 
@@ -348,7 +349,7 @@ public class TvBrowser extends LinearLayout {
         header.setText("📁 Song folders");
         List<String> folders = store.songFolders();
         hint.setText(folders.isEmpty()
-                ? "Right now ALL drives are scanned (that's why movies and music show up). Add your karaoke folder below to scan only that."
+                ? "No song folder chosen yet. Add the folder with your karaoke songs below — only that folder and its subfolders will be scanned."
                 : "Only these folders (and their subfolders) are scanned. Select one to remove it.");
         List<Row> rows = new ArrayList<>();
         for (String f : folders) {
@@ -365,19 +366,8 @@ public class TvBrowser extends LinearLayout {
         Row add = new Row();
         add.title = "➕  Add a song folder…";
         add.sub = "Browse your USB drive and pick the folder with your karaoke songs";
-        add.action = () -> push(() -> showBrowse(""));
+        add.action = () -> { browseTarget = "songs"; push(() -> showBrowse("")); };
         rows.add(add);
-        if (!folders.isEmpty()) {
-            Row all = new Row();
-            all.title = "↺  Scan all drives again";
-            all.sub = "Forget the chosen folders";
-            all.action = () -> confirm("Scan every drive again (including movies and music)?", () -> {
-                store.setSongFolders(new ArrayList<String>());
-                host.rescanLibrary();
-                showFolders();
-            });
-            rows.add(all);
-        }
         Row rescan = new Row();
         rescan.title = "🔄  Rescan now";
         rescan.sub = library.info();
@@ -400,9 +390,18 @@ public class TvBrowser extends LinearLayout {
                 use.title = "✔  Use this folder";
                 use.sub = p + "  (all subfolders included)";
                 use.action = () -> {
+                    backStack.clear();
+                    if (browseTarget.equals("background")) {
+                        store.put("bgFolder", p);
+                        store.put("bgEnabled", "1");
+                        host.settingsChanged();
+                        host.rescanLibrary();
+                        currentScreen = this::showBackground;
+                        showBackground();
+                        return;
+                    }
                     store.addSongFolder(p);
                     host.rescanLibrary();
-                    backStack.clear();
                     currentScreen = this::showFolders;
                     showFolders();
                     hint.setText("Saved. Scanning only your chosen folders now…");
@@ -422,6 +421,41 @@ public class TvBrowser extends LinearLayout {
             if (dirs == null || dirs.length() == 0) hint.setText(p.isEmpty() ? "No drives found" : "No subfolders here");
         } catch (Exception e) {
             hint.setText("Can't open folder: " + e.getMessage());
+        }
+        setRows(rows);
+    }
+
+    private String browseTarget = "songs";
+
+    private void showBackground() {
+        view = "background";
+        setSearch(false, "");
+        header.setText("🎞 Background videos");
+        String folder = store.get("bgFolder");
+        int count = Library.backgroundVideos(folder).size();
+        hint.setText("Videos from this folder play silently behind CDG and MIDI songs, like a karaoke machine.\n"
+                + "Tip: make a folder like \"Backgrounds\" on the USB drive and put a few scenery videos (.mp4) in it.");
+        List<Row> rows = new ArrayList<>();
+        Row f = new Row();
+        f.title = folder.isEmpty() ? "📁  Choose background videos folder…" : "📁  " + folder;
+        f.sub = folder.isEmpty() ? "Browse your USB drive" : count + " videos · select to change folder";
+        f.action = () -> { browseTarget = "background"; push(() -> showBrowse("")); };
+        rows.add(f);
+        if (!folder.isEmpty()) {
+            Row t = new Row();
+            boolean on = store.backgroundOn();
+            t.title = on ? "✔  Background videos: ON" : "✕  Background videos: OFF";
+            t.sub = "Select to turn " + (on ? "off" : "on");
+            t.action = () -> {
+                store.put("bgEnabled", on ? "0" : "1");
+                host.settingsChanged();
+                showBackground();
+            };
+            rows.add(t);
+            Row r = new Row();
+            r.title = "🗑  Remove background folder";
+            r.action = () -> { store.put("bgFolder", ""); host.settingsChanged(); host.rescanLibrary(); showBackground(); };
+            rows.add(r);
         }
         setRows(rows);
     }

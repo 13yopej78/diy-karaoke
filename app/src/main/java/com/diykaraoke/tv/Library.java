@@ -32,10 +32,13 @@ public class Library {
     }
     public String rootsReport() { return rootsReport; }
 
-    /** Folders that will be scanned: the chosen song folders, or every drive if none are chosen. */
+    /** Folders that will be scanned: only the song folders the user chose. */
     public List<File> scanRoots() {
         List<String> chosen = store == null ? new ArrayList<String>() : store.songFolders();
-        if (chosen.isEmpty()) return roots();
+        if (chosen.isEmpty()) {
+            rootsReport = "No song folder chosen yet.";
+            return new ArrayList<>();
+        }
         List<File> out = new ArrayList<>();
         StringBuilder report = new StringBuilder("Scanning only your chosen folders:\n");
         for (String c : chosen) {
@@ -46,6 +49,28 @@ public class Library {
         }
         rootsReport = report.toString();
         return out;
+    }
+
+    /** Video files in the background-videos folder (and its subfolders), shuffled. */
+    public static List<File> backgroundVideos(String folder) {
+        List<File> out = new ArrayList<>();
+        if (folder == null || folder.isEmpty()) return out;
+        collectVideos(new File(folder), out, 0);
+        Collections.shuffle(out);
+        return out;
+    }
+
+    private static void collectVideos(File dir, List<File> out, int depth) {
+        if (depth > 4 || out.size() > 500) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.getName().startsWith(".")) continue;
+            if (f.isDirectory()) { collectVideos(f, out, depth + 1); continue; }
+            String n = f.getName().toLowerCase(Locale.ROOT);
+            if (n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mov")
+                    || n.endsWith(".avi") || n.endsWith(".m4v") || n.endsWith(".ts")) out.add(f);
+        }
     }
 
     /** One level of sub-folders, for the folder picker. Empty path = list the drives. */
@@ -169,10 +194,13 @@ public class Library {
                 if (i > 0) sb.append(", ");
                 sb.append(roots.get(i).getPath());
             }
-            if (roots.isEmpty()) sb.append("(no readable drives — check storage permission)");
-            if (store != null && store.songFolders().isEmpty() && roots.size() == 1
-                    && roots.get(0).getPath().startsWith("/storage/emulated"))
-                sb.append("\nUSB drive not found — see the ⚙ page on your phone for details");
+            if (store != null && store.songFolders().isEmpty()) {
+                lastScanInfo = "No song folder chosen yet — press OK on the remote and pick 📁 Song folders "
+                        + "(or use ⚙ on your phone).";
+                return;
+            }
+            if (roots.isEmpty()) sb.append("(your song folder can't be read — is the USB drive plugged in?)");
+
             lastScanInfo = sb.toString();
         } finally {
             scanning = false;
@@ -181,6 +209,8 @@ public class Library {
 
     private void walk(File dir, List<Song> out, int depth, boolean internal) {
         if (depth > 12) return;
+        // Don't list background videos as songs.
+        if (store != null && !store.get("bgFolder").isEmpty() && dir.getPath().equals(store.get("bgFolder"))) return;
         String dn = dir.getName();
         if (dn.startsWith(".")) return;
         // On internal storage skip the Android system folder (huge, no songs).

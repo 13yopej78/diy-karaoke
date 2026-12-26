@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 /** YouTube search. Uses the official API if a key is set, otherwise reads the search page. */
 public class YouTube {
 
-    private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
     public static JSONArray search(String query, String apiKey) throws Exception {

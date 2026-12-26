@@ -218,6 +218,19 @@ public class KaraokeServer {
             case "/api/browse":
                 sendJson(out, library.browse(params.containsKey("path") ? params.get("path") : ""));
                 return;
+            case "/api/background": {
+                if (method.equals("POST")) {
+                    if (body.has("folder")) store.put("bgFolder", body.optString("folder"));
+                    if (body.has("enabled")) store.put("bgEnabled", body.optBoolean("enabled") ? "1" : "0");
+                    controller.settingsChanged();
+                    new Thread(library::scan).start();
+                }
+                String f = store.get("bgFolder");
+                sendJson(out, new JSONObject().put("ok", true).put("folder", f)
+                        .put("enabled", store.backgroundOn())
+                        .put("count", Library.backgroundVideos(f).size()));
+                return;
+            }
             case "/api/folders": {
                 if (method.equals("POST")) {
                     if (body.has("add")) store.addSongFolder(body.optString("add"));

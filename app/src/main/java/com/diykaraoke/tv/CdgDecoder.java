@@ -31,6 +31,9 @@ public class CdgDecoder {
     private int hOffset = 0, vOffset = 0;
     private int borderColor = 0;
     private boolean dirty = true;
+    private int presetColor = 0;
+    /** When true, the background colour becomes see-through so a background video shows behind the lyrics. */
+    public boolean transparentBackground = false;
 
     public final int[] pixels = new int[WIDTH * HEIGHT];
 
@@ -66,6 +69,7 @@ public class CdgDecoder {
         hOffset = 0;
         vOffset = 0;
         borderColor = 0;
+        presetColor = 0;
         java.util.Arrays.fill(screen, (byte) 0);
         for (int i = 0; i < 16; i++) palette[i] = 0xFF000000;
         dirty = true;
@@ -101,6 +105,7 @@ public class CdgDecoder {
         int color = b(d) & 0x0F;
         int repeat = b(d + 1) & 0x0F;
         if (repeat != 0) return; // repeats are redundant copies
+        presetColor = color;
         java.util.Arrays.fill(screen, (byte) color);
         dirty = true;
     }
@@ -199,7 +204,9 @@ public class CdgDecoder {
                 } else {
                     c = borderColor;
                 }
-                pixels[y * WIDTH + x] = palette[c & 0x0F];
+                c &= 0x0F;
+                pixels[y * WIDTH + x] = (transparentBackground && (c == presetColor || c == (borderColor & 0x0F)))
+                        ? 0x00000000 : palette[c];
             }
         }
     }

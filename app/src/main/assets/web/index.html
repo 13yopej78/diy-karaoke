@@ -117,7 +117,7 @@
       <b>Song folders</b>
       <p class="muted" id="folderNote"></p>
       <div id="folderList"></div>
-      <button class="btn acc" onclick="openPicker('')">➕ Add a song folder</button>
+      <button class="btn acc" onclick="window._pickTarget='songs'; openPicker('')">➕ Add a song folder</button>
       <div id="picker" style="display:none;margin-top:12px">
         <div class="muted" id="pickPath" style="word-break:break-all;margin-bottom:6px"></div>
         <div style="display:flex;gap:8px;margin-bottom:8px">
@@ -126,6 +126,14 @@
           <button class="btn" onclick="$('picker').style.display='none'">Cancel</button>
         </div>
         <div id="pickDirs"></div>
+      </div>
+    </div>
+    <div class="set">
+      <b>Background videos</b>
+      <p class="muted">Videos from this folder play silently behind CDG and MIDI songs. <span id="bgInfo"></span></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn acc" onclick="window._pickTarget='background'; openPicker('')">📁 Choose folder</button>
+        <button class="btn" id="bgToggle" onclick="toggleBg()">On/Off</button>
       </div>
     </div>
     <div class="set">
@@ -292,6 +300,7 @@
     $('drives').textContent = j.drives || '(not scanned yet)';
     if (document.activeElement !== $('qrIn')) $('qrIn').value = j.qrAddress || '';
     loadFolders();
+    loadBg();
   }
   async function saveQr() {
     await api('settings', { qrAddress: $('qrIn').value });
@@ -301,7 +310,7 @@
     const j = await getJson('/api/folders');
     $('folderNote').textContent = j.folders.length
       ? 'Only these folders (and their subfolders) are scanned:'
-      : 'All drives are scanned now (movies and music too). Add your karaoke folder to scan only that.';
+      : 'No song folder chosen yet. Add the folder with your karaoke songs — only that folder and its subfolders are scanned.';
     $('folderList').innerHTML = j.folders.map((f, i) =>
       `<div class="folder"><span>📁 ${esc(f)}</span><button onclick="removeFolder(${i})">✕</button></div>`).join('');
     window._folders = j.folders;
@@ -323,7 +332,20 @@
       `<div class="folder" onclick="openPicker(window._pickDirs[${i}].path)"><span>📁 ${esc(d.name)}</span>›</div>`).join('')
       : '<div class="muted">No subfolders here.</div>';
   }
+  async function loadBg() {
+    const j = await getJson('/api/background');
+    window._bgOn = j.enabled;
+    $('bgInfo').textContent = j.folder ? ('Folder: ' + j.folder + ' (' + j.count + ' videos) — ' + (j.enabled ? 'ON' : 'OFF')) : 'No folder chosen.';
+    $('bgToggle').textContent = j.enabled ? 'Turn off' : 'Turn on';
+    $('bgToggle').style.display = j.folder ? '' : 'none';
+  }
+  async function toggleBg() { await api('background', { enabled: !window._bgOn }); loadBg(); }
   async function useFolder() {
+    if (window._pickTarget === 'background') {
+      await api('background', { folder: window._pickCur, enabled: true });
+      $('picker').style.display = 'none'; loadBg(); toast('Background videos folder saved');
+      return;
+    }
     await api('folders', { add: window._pickCur });
     $('picker').style.display = 'none';
     loadFolders(); toast('Saved — scanning only your folders…');

@@ -23,6 +23,9 @@ public class LyricsView extends View implements Choreographer.FrameCallback {
     private CdgView.Clock clock;
     private String title = "";
     private boolean running;
+    private boolean transparent;
+
+    public void setTransparent(boolean t) { transparent = t; }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -62,9 +65,13 @@ public class LyricsView extends View implements Choreographer.FrameCallback {
     @Override
     protected void onDraw(Canvas canvas) {
         int w = getWidth(), h = getHeight();
-        Paint bg = new Paint();
-        bg.setShader(new LinearGradient(0, 0, 0, h, Color.rgb(20, 10, 60), Color.rgb(70, 10, 70), Shader.TileMode.CLAMP));
-        canvas.drawRect(0, 0, w, h, bg);
+        if (transparent) {
+            canvas.drawColor(Color.argb(110, 0, 0, 0));
+        } else {
+            Paint bg = new Paint();
+            bg.setShader(new LinearGradient(0, 0, 0, h, Color.rgb(20, 10, 60), Color.rgb(70, 10, 70), Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, w, h, bg);
+        }
 
         titlePaint.setTextSize(h / 22f);
         canvas.drawText(title, w * 0.05f, h * 0.08f, titlePaint);

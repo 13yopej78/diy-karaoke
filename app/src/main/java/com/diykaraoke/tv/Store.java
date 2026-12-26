@@ -63,6 +63,11 @@ public class Store {
         setSongFolders(f);
     }
 
+    /** Background videos are on when a folder is chosen, unless switched off. */
+    public boolean backgroundOn() {
+        return !get("bgFolder").isEmpty() && !get("bgEnabled").equals("0");
+    }
+
     // ---------------------------------------------------------------- favorites
 
     public synchronized boolean isFavorite(String key) { return favorites.has(key); }

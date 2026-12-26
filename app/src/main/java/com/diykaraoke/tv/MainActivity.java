@@ -32,7 +32,21 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.VideoView;
+import android.view.SurfaceView;
+import android.net.Uri;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.PlaybackParameters;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.MergingMediaSource;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.common.BitMatrix;
@@ -58,7 +72,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends Activity implements KaraokeServer.Controller, QueueManager.Listener, TvBrowser.Host {
 
-    private enum Mode { IDLE, INTRO, LOADING, CDG, VIDEO, MIDI, YOUTUBE, EXTERNAL }
+    private enum Mode { IDLE, INTRO, LOADING, CDG, VIDEO, MIDI, YOUTUBE, YTNATIVE, EXTERNAL }
 
     private static final int INTRO_MS = 5000;
 
@@ -76,7 +90,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private FrameLayout root;
     private CdgView cdgView;
     private LyricsView lyricsView;
-    private VideoView videoView;
+    private SurfaceView videoSurface;
     private WebView webView;
     private LinearLayout splash;
     private TextView splashUrl, splashStatus, splashQueue;
@@ -89,7 +103,6 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private Mode mode = Mode.IDLE;
     private int playToken = 0;
     private MediaPlayer player;      // CDG / MIDI audio, or the VideoView's player
-    private MediaPlayer videoPlayer; // set when player belongs to the VideoView
     private boolean paused = false;
     private int semitones = 0;
     private String serverUrl = "";
@@ -153,7 +166,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     protected void onStop() {
         super.onStop();
         if (mode == Mode.EXTERNAL) leftForExternal = true;
-        if (!paused && (mode == Mode.CDG || mode == Mode.MIDI || mode == Mode.VIDEO || mode == Mode.YOUTUBE)) {
+        if (!paused && (mode == Mode.CDG || mode == Mode.MIDI || mode == Mode.VIDEO || mode == Mode.YOUTUBE || mode == Mode.YTNATIVE)) {
             togglePauseNow();
         }
     }
@@ -162,6 +175,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     protected void onDestroy() {
         try { unregisterReceiver(usbReceiver); } catch (Exception ignored) { }
         stopPlayback();
+        if (exo != null) exo.release();
         server.stop();
         worker.shutdownNow();
         super.onDestroy();
@@ -196,10 +210,11 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         lyricsView = new LyricsView(this);
         root.addView(lyricsView, new FrameLayout.LayoutParams(-1, -1));
 
-        videoView = new VideoView(this);
+        // Video picture (local videos, YouTube, background videos) sits under everything else.
+        videoSurface = new SurfaceView(this);
         FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(-1, -1);
         vlp.gravity = Gravity.CENTER;
-        root.addView(videoView, vlp);
+        root.addView(videoSurface, 0, vlp);
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -356,7 +371,6 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void hideAllLayers() {
         cdgView.setVisibility(View.GONE);
         lyricsView.setVisibility(View.GONE);
-        videoView.setVisibility(View.GONE);
         webView.setVisibility(View.GONE);
         splash.setVisibility(View.GONE);
         introText.setVisibility(View.GONE);
@@ -505,6 +519,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             mp.prepare();
             player = mp;
             hideAllLayers();
+            cdgView.setTransparent(startBackground());
             cdgView.setVisibility(View.VISIBLE);
             mode = Mode.CDG;
             mp.start();
@@ -543,6 +558,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             mp.prepare();
             player = mp;
             hideAllLayers();
+            lyricsView.setTransparent(startBackground());
             lyricsView.setVisibility(View.VISIBLE);
             mode = Mode.MIDI;
             mp.start();
@@ -553,63 +569,183 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         }
     }
 
-    private void playVideo(Song s, int token) {
-        hideAllLayers();
-        videoView.setVisibility(View.VISIBLE);
-        videoView.setOnPreparedListener(mp -> {
-            if (token != playToken) return;
-            player = mp;
-            videoPlayer = mp;
-            mode = Mode.VIDEO;
-            videoView.start();
-            showBanner(nowAndNextText(), 8000);
-        });
-        videoView.setOnCompletionListener(mp -> songFinished(token));
-        videoView.setOnErrorListener((mp, what, extra) -> {
-            failAndSkip(token, "Can't play this video (" + what + ")");
-            return true;
-        });
-        videoView.setVideoPath(s.path);
+    // ---------------------------------------------------------------- video player (local videos, YouTube, backgrounds)
+
+    private enum ExoUse { NONE, SONG, BACKGROUND }
+    private ExoPlayer exo;
+    private ExoUse exoUse = ExoUse.NONE;
+    private int exoToken = -1;
+
+    private ExoPlayer exo() {
+        if (exo == null) {
+            exo = new ExoPlayer.Builder(this).build();
+            exo.setVideoSurfaceView(videoSurface);
+            exo.addListener(new Player.Listener() {
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (state == Player.STATE_ENDED && exoUse == ExoUse.SONG && exoToken == playToken) {
+                        songFinished(playToken);
+                    }
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    onExoError(error);
+                }
+
+                @Override
+                public void onVideoSizeChanged(VideoSize size) {
+                    fitSurface(size.width, size.height, exoUse == ExoUse.BACKGROUND);
+                }
+            });
+        }
+        return exo;
     }
 
+    /** Keeps the video's shape: fit inside the screen for songs, fill the screen for backgrounds. */
+    private void fitSurface(int vw, int vh, boolean fill) {
+        int w = root.getWidth(), h = root.getHeight();
+        if (vw <= 0 || vh <= 0 || w <= 0 || h <= 0) return;
+        float scale = fill ? Math.max((float) w / vw, (float) h / vh) : Math.min((float) w / vw, (float) h / vh);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams((int) (vw * scale), (int) (vh * scale));
+        lp.gravity = Gravity.CENTER;
+        videoSurface.setLayoutParams(lp);
+    }
+
+    private void onExoError(PlaybackException error) {
+        if (exoUse == ExoUse.BACKGROUND) {
+            stopExo();
+            return;
+        }
+        if (exoUse != ExoUse.SONG || exoToken != playToken) return;
+        if (mode == Mode.YTNATIVE && ytSong != null) {
+            playYouTubeEmbed(ytSong, playToken);
+        } else {
+            failAndSkip(playToken, "Can't play this video (" + error.getErrorCodeName() + ")");
+        }
+    }
+
+    private void stopExo() {
+        if (exo != null) {
+            try { exo.stop(); exo.clearMediaItems(); } catch (Exception ignored) { }
+        }
+        exoUse = ExoUse.NONE;
+    }
+
+    private boolean exoSong() {
+        return (mode == Mode.VIDEO || mode == Mode.YTNATIVE) && exoUse == ExoUse.SONG && exo != null;
+    }
+
+    /** Starts looping, muted background videos (for CDG and MIDI songs). Returns false if none. */
+    private boolean startBackground() {
+        if (!store.backgroundOn()) return false;
+        List<File> vids = Library.backgroundVideos(store.get("bgFolder"));
+        if (vids.isEmpty()) return false;
+        ExoPlayer p = exo();
+        List<MediaItem> items = new java.util.ArrayList<>();
+        for (File f : vids) items.add(MediaItem.fromUri(Uri.fromFile(f)));
+        exoUse = ExoUse.BACKGROUND;
+        p.setRepeatMode(Player.REPEAT_MODE_ALL);
+        p.setVolume(0f);
+        p.setPlaybackParameters(PlaybackParameters.DEFAULT);
+        p.setMediaItems(items);
+        p.prepare();
+        p.play();
+        return true;
+    }
+
+    private void playVideo(Song s, int token) {
+        ExoPlayer p = exo();
+        exoUse = ExoUse.SONG;
+        exoToken = token;
+        p.setRepeatMode(Player.REPEAT_MODE_OFF);
+        p.setVolume(1f);
+        p.setPlaybackParameters(PlaybackParameters.DEFAULT);
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(new File(s.path))));
+        p.prepare();
+        p.play();
+        hideAllLayers();
+        mode = Mode.VIDEO;
+        showBanner(nowAndNextText(), 8000);
+    }
+
+    private Song ytSong;
+
+    /** YouTube: play the video stream directly in the app; the YouTube web player is the backup. */
     private void playYouTube(Song s, int token) {
+        ytSong = s;
+        mode = Mode.LOADING;
+        hideAllLayers();
+        introText.setText("Loading from YouTube…\n\n" + s.title);
+        introText.setVisibility(View.VISIBLE);
+        worker.execute(() -> {
+            try {
+                YtStreams.Result r = YtStreams.resolve(s.id);
+                ui.post(() -> startYtNative(s, r, token));
+            } catch (Throwable ex) {
+                ui.post(() -> { if (token == playToken) playYouTubeEmbed(s, token); });
+            }
+        });
+    }
+
+    private void startYtNative(Song s, YtStreams.Result r, int token) {
+        if (token != playToken) return;
+        try {
+            DataSource.Factory chunked = ChunkedHttpDataSource::new;
+            MediaSource src;
+            if (r.videoUrl != null && r.audioUrl != null) {
+                ProgressiveMediaSource.Factory f = new ProgressiveMediaSource.Factory(chunked);
+                src = new MergingMediaSource(f.createMediaSource(MediaItem.fromUri(r.videoUrl)),
+                        f.createMediaSource(MediaItem.fromUri(r.audioUrl)));
+            } else if (r.muxedUrl != null) {
+                src = new ProgressiveMediaSource.Factory(chunked).createMediaSource(MediaItem.fromUri(r.muxedUrl));
+            } else {
+                src = new HlsMediaSource.Factory(new DefaultHttpDataSource.Factory().setUserAgent(YouTube.UA))
+                        .createMediaSource(MediaItem.fromUri(r.hlsUrl));
+            }
+            ExoPlayer p = exo();
+            exoUse = ExoUse.SONG;
+            exoToken = token;
+            p.setRepeatMode(Player.REPEAT_MODE_OFF);
+            p.setVolume(1f);
+            p.setPlaybackParameters(PlaybackParameters.DEFAULT);
+            p.setMediaSource(src);
+            p.prepare();
+            p.play();
+            mode = Mode.YTNATIVE;
+            // If it hasn't started after 25 seconds, try the YouTube web player instead.
+            ui.postDelayed(() -> {
+                if (token == playToken && mode == Mode.YTNATIVE && exo != null
+                        && exo.getPlaybackState() != Player.STATE_READY && exo.getPlaybackState() != Player.STATE_ENDED) {
+                    playYouTubeEmbed(s, token);
+                }
+            }, 25000);
+            exo.addListener(new Player.Listener() {
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (state == Player.STATE_READY && token == playToken && mode == Mode.YTNATIVE) {
+                        introText.setVisibility(View.GONE);
+                        showBanner(nowAndNextText() + (r.quality.isEmpty() ? "" : "   [" + r.quality + "]"), 8000);
+                        exo.removeListener(this);
+                    }
+                }
+            });
+        } catch (Exception ex) {
+            playYouTubeEmbed(s, token);
+        }
+    }
+
+    private void playYouTubeEmbed(Song s, int token) {
+        if (token != playToken) return;
+        stopExo();
         hideAllLayers();
         webView.setVisibility(View.VISIBLE);
         mode = Mode.YOUTUBE;
         ytToken = token;
         ytSong = s;
         String html = readAsset("web/ytplayer.html").replace("__VIDEO_ID__", s.id);
-        // Loading the player "from" youtube.com makes many more videos allow playback.
         webView.loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "utf-8", null);
         showBanner(nowAndNextText(), 8000);
-    }
-
-    private Song ytSong;
-
-    /** Last resort for videos that refuse to play inside apps: open the YouTube app. */
-    private void playInYouTubeApp(Song s, int token) {
-        if (token != playToken) return;
-        webView.loadUrl("about:blank");
-        hideAllLayers();
-        introText.setText("This video only plays in the YouTube app.\n\nOpening YouTube now…\nWhen the song ends, press BACK on the remote\nto return here for the next song.");
-        introText.setVisibility(View.VISIBLE);
-        mode = Mode.EXTERNAL;
-        externalToken = token;
-        ui.postDelayed(() -> {
-            if (token != playToken || mode != Mode.EXTERNAL) return;
-            android.net.Uri uri = android.net.Uri.parse("https://www.youtube.com/watch?v=" + s.id);
-            String[] pkgs = {"com.google.android.youtube.tv", "com.google.android.youtube", "com.teamsmart.videomanager.tv", null};
-            for (String pkg : pkgs) {
-                try {
-                    Intent i = new Intent(Intent.ACTION_VIEW, uri);
-                    if (pkg != null) i.setPackage(pkg);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                    return;
-                } catch (Exception ignored) { }
-            }
-            failAndSkip(token, "Couldn't open the YouTube app — skipping");
-        }, 3500);
     }
 
     private String readAsset(String name) {
@@ -636,12 +772,8 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         public void error(int code) {
             ui.post(() -> {
                 if (mode != Mode.YOUTUBE || ytToken != playToken) return;
-                if ((code == 101 || code == 150 || code == 152 || code == 153) && ytSong != null) {
-                    playInYouTubeApp(ytSong, playToken);
-                    return;
-                }
                 failAndSkip(playToken, code == -1 ? "Can't reach YouTube — check the internet — skipping"
-                        : "YouTube error " + code + " — skipping");
+                        : "This YouTube video can't be played (error " + code + ") — skipping");
             });
         }
 
@@ -660,14 +792,12 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void stopPlayback() {
         cdgView.stop();
         lyricsView.stop();
-        boolean videoOwned = videoPlayer != null && player == videoPlayer;
-        try { videoView.stopPlayback(); } catch (Exception ignored) { }
-        videoPlayer = null;
-        if (!videoOwned && player != null) {
+        if (player != null) {
             try { player.stop(); } catch (Exception ignored) { }
             try { player.release(); } catch (Exception ignored) { }
         }
         player = null;
+        stopExo();
         if (mode == Mode.YOUTUBE) webView.loadUrl("about:blank");
         ytToken = -1;
         paused = false;
@@ -685,6 +815,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     public void restart() {
         ui.post(() -> {
             if (mode == Mode.YOUTUBE) webView.evaluateJavascript("restart()", null);
+            else if (exoSong()) exo.seekTo(0);
             else if (player != null) { try { player.seekTo(0); } catch (Exception ignored) { } }
         });
     }
@@ -692,16 +823,22 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     @Override
     public void changeKey(int delta) {
         ui.post(() -> {
-            if (mode == Mode.YOUTUBE) { showToast("Key change isn't available for YouTube songs"); return; }
-            if (player == null || Build.VERSION.SDK_INT < 23) return;
+            if (mode == Mode.YOUTUBE) { showToast("Key change isn't available for this YouTube video"); return; }
             int newKey = Math.max(-6, Math.min(6, semitones + delta));
+            float pitch = (float) Math.pow(2, newKey / 12.0);
             try {
-                PlaybackParams pp = player.getPlaybackParams();
-                pp.setSpeed(1f);
-                pp.setPitch((float) Math.pow(2, newKey / 12.0));
-                player.setPlaybackParams(pp);
+                if (exoSong()) {
+                    exo.setPlaybackParameters(new PlaybackParameters(1f, pitch));
+                } else if (player != null) {
+                    PlaybackParams pp = player.getPlaybackParams();
+                    pp.setSpeed(1f);
+                    pp.setPitch(pitch);
+                    player.setPlaybackParams(pp);
+                    paused = false;
+                } else {
+                    return;
+                }
                 semitones = newKey;
-                paused = false;
                 showBanner("Key: " + (semitones > 0 ? "+" : "") + semitones, 2500);
             } catch (Exception e) {
                 showToast("Key change isn't supported for this song");
@@ -738,10 +875,13 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             case MIDI:
                 if (player == null) return;
                 if (paused) player.start(); else player.pause();
+                if (exo != null && exoUse == ExoUse.BACKGROUND) exo.setPlayWhenReady(paused);
                 paused = !paused;
                 break;
             case VIDEO:
-                if (paused) videoView.start(); else videoView.pause();
+            case YTNATIVE:
+                if (exo == null) return;
+                exo.setPlayWhenReady(paused);
                 paused = !paused;
                 break;
             case YOUTUBE:
