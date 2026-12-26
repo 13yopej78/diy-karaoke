@@ -34,17 +34,34 @@ public class KaraokeServer {
         void restart();
         void changeKey(int semitonesDelta);
         JSONObject playerState();
+        void settingsChanged();
+    }
+
+    private static boolean matches(String text, String query) {
+        if (query == null || query.trim().isEmpty()) return true;
+        String t = text.toLowerCase(Locale.ROOT);
+        for (String w : query.toLowerCase(Locale.ROOT).trim().split("\\s+")) if (!t.contains(w)) return false;
+        return true;
+    }
+
+    private JSONObject songJson(Song s) throws org.json.JSONException {
+        JSONObject j = s.toJson();
+        j.put("fav", store.isFavorite(s.key()));
+        if (s.type == Song.Type.YOUTUBE) j.put("videoId", s.id);
+        return j;
     }
 
     private final Context context;
     private final Library library;
     private final QueueManager queue;
     private final Controller controller;
+    private final Store store;
     private final ExecutorService pool = Executors.newFixedThreadPool(8);
     private ServerSocket server;
     private volatile boolean running;
 
-    public KaraokeServer(Context context, Library library, QueueManager queue, Controller controller) {
+    public KaraokeServer(Context context, Library library, QueueManager queue, Controller controller, Store store) {
+        this.store = store;
         this.context = context.getApplicationContext();
         this.library = library;
         this.queue = queue;
@@ -147,13 +164,70 @@ public class KaraokeServer {
             }
             case "/api/library": {
                 String query = params.containsKey("q") ? params.get("q") : "";
-                List<Song> res = library.search(query, 300);
+                String sort = params.containsKey("sort") ? params.get("sort") : "title";
+                String filter = params.containsKey("filter") ? params.get("filter") : "all";
                 JSONArray a = new JSONArray();
-                for (Song s : res) a.put(s.toJson());
+                if (filter.equals("fav")) {
+                    for (String k : store.favoriteKeys()) {
+                        Song s = Store.fromSaved(store.favoriteInfo(k), library);
+                        if (s != null && matches(s.title, query)) a.put(songJson(s));
+                    }
+                } else if (filter.equals("history")) {
+                    JSONArray h = store.history();
+                    for (int i = 0; i < h.length(); i++) {
+                        JSONObject e = h.getJSONObject(i);
+                        Song s = Store.fromSaved(e, library);
+                        if (s == null || !matches(s.title, query)) continue;
+                        JSONObject j = songJson(s);
+                        j.put("singer", e.optString("singer"));
+                        j.put("time", e.optLong("time"));
+                        a.put(j);
+                    }
+                } else if (filter.equals("artists")) {
+                    for (String[] ar : library.artists()) {
+                        if (!matches(ar[0], query)) continue;
+                        a.put(new JSONObject().put("artist", ar[0]).put("count", Integer.parseInt(ar[1])));
+                    }
+                } else if (filter.equals("artist")) {
+                    for (Song s : library.byArtist(params.containsKey("artist") ? params.get("artist") : "")) a.put(songJson(s));
+                } else {
+                    for (Song s : library.search(query, 500, sort)) a.put(songJson(s));
+                }
                 JSONObject o = new JSONObject();
                 o.put("results", a);
                 o.put("total", library.all().size());
                 sendJson(out, o);
+                return;
+            }
+            case "/api/fav": {
+                Song s;
+                if (body.optString("type").equals("youtube") || body.has("videoId")) {
+                    s = new Song(body.optString("videoId"), Song.Type.YOUTUBE, body.optString("title"), null, null);
+                } else {
+                    s = library.get(body.optString("id"));
+                }
+                if (s == null) { sendError(out, 404, "song not found"); return; }
+                boolean fav = store.toggleFavorite(s);
+                sendJson(out, new JSONObject().put("ok", true).put("fav", fav));
+                return;
+            }
+            case "/api/history/clear":
+                store.clearHistory();
+                sendJson(out, new JSONObject().put("ok", true));
+                return;
+            case "/api/browse":
+                sendJson(out, library.browse(params.containsKey("path") ? params.get("path") : ""));
+                return;
+            case "/api/folders": {
+                if (method.equals("POST")) {
+                    if (body.has("add")) store.addSongFolder(body.optString("add"));
+                    if (body.has("remove")) store.removeSongFolder(body.optString("remove"));
+                    if (body.optBoolean("clear")) store.setSongFolders(new java.util.ArrayList<String>());
+                    new Thread(library::scan).start();
+                }
+                JSONArray f = new JSONArray();
+                for (String x : store.songFolders()) f.put(x);
+                sendJson(out, new JSONObject().put("ok", true).put("folders", f));
                 return;
             }
             case "/api/youtube": {
@@ -237,13 +311,13 @@ public class KaraokeServer {
                 if (method.equals("POST") && body.has("ytKey")) {
                     prefs().edit().putString("ytKey", body.optString("ytKey").trim()).apply();
                 }
-                if (method.equals("POST") && body.has("songFolder")) {
-                    prefs().edit().putString("songFolder", body.optString("songFolder").trim()).apply();
-                    new Thread(library::scan).start();
+                if (method.equals("POST") && body.has("qrAddress")) {
+                    store.put("qrAddress", body.optString("qrAddress"));
+                    controller.settingsChanged();
                 }
                 String key = prefs().getString("ytKey", "");
                 sendJson(out, new JSONObject().put("hasKey", !key.isEmpty())
-                        .put("songFolder", prefs().getString("songFolder", ""))
+                        .put("qrAddress", store.get("qrAddress"))
                         .put("drives", library.rootsReport()));
                 return;
             }

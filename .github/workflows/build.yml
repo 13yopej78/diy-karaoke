@@ -24,7 +24,10 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        run: gradle --no-daemon assembleRelease
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon assembleRelease 2>&1 | tee build.log
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk diy-karaoke.apk
@@ -37,6 +40,15 @@ jobs:
           gh release create latest diy-karaoke.apk \
             --title "DIY Karaoke (build ${{ github.run_number }})" \
             --notes "Install on the Shield with the Downloader app using this link: https://github.com/${{ github.repository }}/releases/latest/download/diy-karaoke.apk"
+
+      - name: Publish build log if the build failed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          grep -E "error:|e: |FAILURE|What went wrong" -A3 build.log | head -200 > build-errors.txt || true
+          gh release delete build-log --yes --cleanup-tag || true
+          gh release create build-log build.log build-errors.txt --prerelease --title "Failed build log" --notes "Build ${{ github.run_number }} failed"
 
       - uses: actions/upload-artifact@v4
         with:

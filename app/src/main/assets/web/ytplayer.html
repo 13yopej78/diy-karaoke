@@ -11,7 +11,8 @@
 <body>
 <div id="p"></div>
 <script>
-  var vid = new URLSearchParams(location.search).get('v');
+  var vid = '__VIDEO_ID__';
+  if (vid.indexOf('__') === 0) vid = new URLSearchParams(location.search).get('v');
   var player = null, ready = false;
 
   function bridge(fn, arg) {

@@ -23,16 +23,59 @@ public class Library {
     public synchronized Song get(String id) { return byId.get(id); }
 
     private android.content.Context context;
+    private Store store;
     private volatile String rootsReport = "";
 
-    public void setContext(android.content.Context c) { context = c.getApplicationContext(); }
+    public void setContext(android.content.Context c, Store store) {
+        context = c.getApplicationContext();
+        this.store = store;
+    }
     public String rootsReport() { return rootsReport; }
 
-    /** Extra folder typed in by the user on the phone page (optional). */
-    private String extraFolder() {
-        if (context == null) return "";
-        return context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-                .getString("songFolder", "").trim();
+    /** Folders that will be scanned: the chosen song folders, or every drive if none are chosen. */
+    public List<File> scanRoots() {
+        List<String> chosen = store == null ? new ArrayList<String>() : store.songFolders();
+        if (chosen.isEmpty()) return roots();
+        List<File> out = new ArrayList<>();
+        StringBuilder report = new StringBuilder("Scanning only your chosen folders:\n");
+        for (String c : chosen) {
+            File f = new File(c);
+            boolean ok = f.isDirectory() && f.listFiles() != null;
+            report.append(c).append(ok ? " (ok)" : " (NOT found / not readable)").append("\n");
+            if (ok) out.add(f);
+        }
+        rootsReport = report.toString();
+        return out;
+    }
+
+    /** One level of sub-folders, for the folder picker. Empty path = list the drives. */
+    public org.json.JSONObject browse(String path) throws org.json.JSONException {
+        org.json.JSONObject o = new org.json.JSONObject();
+        org.json.JSONArray dirs = new org.json.JSONArray();
+        if (path == null || path.isEmpty()) {
+            o.put("path", "");
+            o.put("parent", org.json.JSONObject.NULL);
+            for (File r : roots()) dirs.put(new org.json.JSONObject().put("name", driveLabel(r)).put("path", r.getPath()));
+        } else {
+            File d = new File(path);
+            o.put("path", d.getPath());
+            boolean isRoot = false;
+            for (File r : roots()) if (r.getPath().equals(d.getPath())) isRoot = true;
+            o.put("parent", isRoot || d.getParentFile() == null ? "" : d.getParent());
+            File[] kids = d.listFiles();
+            List<File> sorted = new ArrayList<>();
+            if (kids != null) for (File k : kids) if (k.isDirectory() && !k.getName().startsWith(".")) sorted.add(k);
+            Collections.sort(sorted, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+            for (File k : sorted) dirs.put(new org.json.JSONObject().put("name", k.getName()).put("path", k.getPath()));
+        }
+        o.put("dirs", dirs);
+        return o;
+    }
+
+    public static String driveLabel(File r) {
+        String p = r.getPath();
+        if (p.startsWith("/storage/emulated")) return "Shield internal storage";
+        return "USB drive (" + r.getName() + ")";
     }
 
     /**
@@ -42,9 +85,6 @@ public class Library {
     public List<File> roots() {
         java.util.LinkedHashMap<String, File> found = new java.util.LinkedHashMap<>();
         StringBuilder report = new StringBuilder();
-
-        String extra = extraFolder();
-        if (!extra.isEmpty()) addRoot(found, report, new File(extra), "your folder");
 
         if (context != null) {
             try {
@@ -88,7 +128,7 @@ public class Library {
             }
         }
         addRoot(found, report, new File("/storage/emulated/0"), "internal");
-        rootsReport = report.toString();
+        if (store == null || store.songFolders().isEmpty()) rootsReport = report.toString();
         return new ArrayList<>(found.values());
     }
 
@@ -109,7 +149,7 @@ public class Library {
         if (scanning) return;
         scanning = true;
         try {
-            List<File> roots = roots();
+            List<File> roots = scanRoots();
             List<Song> found = new ArrayList<>();
             for (File r : roots) {
                 boolean internal = r.getPath().startsWith("/storage/emulated");
@@ -130,8 +170,9 @@ public class Library {
                 sb.append(roots.get(i).getPath());
             }
             if (roots.isEmpty()) sb.append("(no readable drives — check storage permission)");
-            sb.append(roots.size() == 1 && roots.get(0).getPath().startsWith("/storage/emulated")
-                    ? "\nUSB drive not found — see the ⚙ page on your phone for details" : "");
+            if (store != null && store.songFolders().isEmpty() && roots.size() == 1
+                    && roots.get(0).getPath().startsWith("/storage/emulated"))
+                sb.append("\nUSB drive not found — see the ⚙ page on your phone for details");
             lastScanInfo = sb.toString();
         } finally {
             scanning = false;
@@ -196,8 +237,8 @@ public class Library {
         return Integer.toHexString(f.getPath().hashCode()) + Long.toHexString(f.length() & 0xFFFFF);
     }
 
-    /** Case-insensitive search; every word must appear in the title. */
-    public List<Song> search(String query, int limit) {
+    /** Case-insensitive search over file name; every word must appear. sort = "title" or "artist". */
+    public List<Song> search(String query, int limit, String sort) {
         List<Song> result = new ArrayList<>();
         String[] words = query == null ? new String[0] : query.toLowerCase(Locale.ROOT).trim().split("\\s+");
         for (Song s : songs) {
@@ -206,11 +247,45 @@ public class Library {
             for (String w : words) {
                 if (!w.isEmpty() && !t.contains(w)) { ok = false; break; }
             }
-            if (ok) {
-                result.add(s);
-                if (result.size() >= limit) break;
-            }
+            if (ok) result.add(s);
         }
-        return result;
+        sortSongs(result, sort);
+        return result.size() > limit ? new ArrayList<>(result.subList(0, limit)) : result;
+    }
+
+    public List<Song> search(String query, int limit) { return search(query, limit, "title"); }
+
+    public static void sortSongs(List<Song> list, String sort) {
+        if ("artist".equals(sort)) {
+            Collections.sort(list, (a, b) -> {
+                int c = a.sortArtist().compareTo(b.sortArtist());
+                return c != 0 ? c : a.name.compareToIgnoreCase(b.name);
+            });
+        } else {
+            Collections.sort(list, (a, b) -> a.name.compareToIgnoreCase(b.name));
+        }
+    }
+
+    /** All artists (sorted) with their song counts. */
+    public List<String[]> artists() {
+        java.util.TreeMap<String, int[]> counts = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Song s : songs) {
+            String a = s.artist.isEmpty() ? "(Unknown artist)" : s.artist;
+            int[] c = counts.get(a);
+            if (c == null) counts.put(a, new int[]{1}); else c[0]++;
+        }
+        List<String[]> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, int[]> e : counts.entrySet()) out.add(new String[]{e.getKey(), String.valueOf(e.getValue()[0])});
+        return out;
+    }
+
+    public List<Song> byArtist(String artist) {
+        List<Song> out = new ArrayList<>();
+        boolean unknown = artist.equals("(Unknown artist)");
+        for (Song s : songs) {
+            if (unknown ? s.artist.isEmpty() : s.artist.equalsIgnoreCase(artist)) out.add(s);
+        }
+        sortSongs(out, "title");
+        return out;
     }
 }

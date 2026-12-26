@@ -39,6 +39,14 @@
   .empty { text-align: center; color: var(--mut); padding: 24px 0; }
   .set { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
   .set p { margin: 4px 0 10px; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; margin: -4px 0 10px; padding-bottom: 2px; }
+  .chips button { flex-shrink: 0; background: #3b2470; color: var(--mut); border: 0; border-radius: 16px; padding: 7px 12px; font-size: 14px; }
+  .chips button.on { background: var(--acc); color: #222; font-weight: 600; }
+  .star { background: none !important; font-size: 20px !important; padding: 4px 6px !important; color: var(--mut) !important; }
+  .star.on { color: var(--acc) !important; }
+  .folder { display: flex; align-items: center; gap: 8px; background: #3b2470; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; font-size: 14px; word-break: break-all; }
+  .folder span { flex: 1; }
+  .folder button { background: none; border: 0; color: var(--txt); font-size: 16px; }
 </style>
 </head>
 <body>
@@ -72,6 +80,13 @@
 
   <section id="songs" class="tab">
     <div class="search"><input type="search" id="libQ" placeholder="Search your songs…" enterkeyhint="search"></div>
+    <div class="chips" id="libFilter">
+      <button data-f="title" class="on">A–Z title</button>
+      <button data-f="artist">By artist</button>
+      <button data-f="artists">Artists</button>
+      <button data-f="fav">★ Favorites</button>
+      <button data-f="history">🕘 History</button>
+    </div>
     <div class="muted" id="libInfo" style="margin-bottom:8px"></div>
     <div id="libList"></div>
   </section>
@@ -97,8 +112,26 @@
       <button class="btn" onclick="api('rescan').then(()=>toast('Rescanning drives…'))">🔄 Rescan USB drives</button>
       <p class="muted" style="margin-top:12px">Drives the app checked:</p>
       <pre class="muted" id="drives" style="white-space:pre-wrap;font-size:12px;margin:0 0 10px"></pre>
-      <p class="muted">Songs still missing? Type the folder path here (e.g. <b>/storage/1A2B-3C4D/Karaoke</b>). Subfolders are included.</p>
-      <div class="search"><input type="text" id="folderIn" placeholder="/storage/XXXX-XXXX/Songs"><button class="btn" onclick="saveFolder()">Save</button></div>
+    </div>
+    <div class="set">
+      <b>Song folders</b>
+      <p class="muted" id="folderNote"></p>
+      <div id="folderList"></div>
+      <button class="btn acc" onclick="openPicker('')">➕ Add a song folder</button>
+      <div id="picker" style="display:none;margin-top:12px">
+        <div class="muted" id="pickPath" style="word-break:break-all;margin-bottom:6px"></div>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <button class="btn" id="pickUp" onclick="openPicker(window._pickParent)">⬆ Up</button>
+          <button class="btn acc" id="pickUse" onclick="useFolder()">✔ Use this folder</button>
+          <button class="btn" onclick="$('picker').style.display='none'">Cancel</button>
+        </div>
+        <div id="pickDirs"></div>
+      </div>
+    </div>
+    <div class="set">
+      <b>Phone address (QR code)</b>
+      <p class="muted">Only needed if phones and the Shield are on different routers. Leave empty for automatic.</p>
+      <div class="search"><input type="text" id="qrIn" placeholder="e.g. 192.168.1.50:5555"><button class="btn" onclick="saveQr()">Save</button></div>
     </div>
     <div class="set">
       <b>YouTube API key (optional)</b>
@@ -186,16 +219,48 @@
   }
 
   // ---------- local library
-  let libTimer;
+  let libTimer, libFilter = 'title', libArtist = null;
   $('libQ').addEventListener('input', () => { clearTimeout(libTimer); libTimer = setTimeout(libSearch, 300); });
+  document.querySelectorAll('#libFilter button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#libFilter button').forEach(x => x.classList.toggle('on', x === b));
+    libFilter = b.dataset.f; libArtist = null; libSearch();
+  });
+  function star(s, i, list) {
+    return `<button class="star ${s.fav ? 'on' : ''}" onclick="toggleFav(${list}[${i}], this)">${s.fav ? '★' : '☆'}</button>`;
+  }
+  async function toggleFav(s, el) {
+    const body = s.type === 'YouTube' || s.videoId ? { type: 'youtube', videoId: s.videoId || s.id, title: s.title } : { id: s.id };
+    const r = await api('fav', body);
+    if (r.ok) { s.fav = r.fav; el.classList.toggle('on', r.fav); el.textContent = r.fav ? '★' : '☆'; toast(r.fav ? 'Added to favorites' : 'Removed from favorites'); }
+  }
+  function addItem(s) {
+    return s.type === 'YouTube' ? { type: 'youtube', videoId: s.videoId || s.id, title: s.title } : { type: 'local', id: s.id };
+  }
   async function libSearch() {
-    const j = await getJson('/api/library?q=' + encodeURIComponent($('libQ').value));
+    const q = encodeURIComponent($('libQ').value);
+    let url;
+    if (libArtist !== null) url = '/api/library?filter=artist&artist=' + encodeURIComponent(libArtist);
+    else if (libFilter === 'title' || libFilter === 'artist') url = '/api/library?sort=' + libFilter + '&q=' + q;
+    else url = '/api/library?filter=' + libFilter + '&q=' + q;
+    const j = await getJson(url);
     window._lib = j.results;
-    $('libList').innerHTML = j.results.length ? j.results.map((s, i) => `
+    if (libFilter === 'artists' && libArtist === null) {
+      $('libList').innerHTML = j.results.length ? j.results.map((a, i) => `
+        <div class="item" onclick="libArtist=window._lib[${i}].artist; libSearch()">
+          <div class="info"><div class="t">👤 ${esc(a.artist)}</div><div class="muted">${a.count} songs</div></div><span>›</span>
+        </div>`).join('') : '<div class="empty">No artists found.</div>';
+      return;
+    }
+    const back = libArtist !== null ? `<button class="btn" style="margin-bottom:10px" onclick="libArtist=null; libSearch()">⬅ All artists</button><div class="muted" style="margin-bottom:8px">👤 ${esc(libArtist)}</div>` : '';
+    const when = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    $('libList').innerHTML = back + (j.results.length ? j.results.map((s, i) => `
       <div class="item">
-        <div class="info"><div class="t">${esc(s.title)}</div><div class="muted"><span class="tag">${esc(s.type)}</span></div></div>
-        <button class="add" onclick="add({type:'local',id:window._lib[${i}].id})">＋ Add</button>
-      </div>`).join('') : '<div class="empty">No songs found.<br>Is the USB drive plugged into the Shield? Try ⚙ → Rescan.</div>';
+        ${star(s, i, 'window._lib')}
+        <div class="info"><div class="t">${esc(libFilter === 'artist' && s.artist ? s.artist + ' — ' + s.name : s.name)}</div>
+          <div class="muted"><span class="tag">${esc(s.type)}</span>${libFilter === 'artist' ? '' : esc(s.artist)}${s.time ? ' · ' + when(s.time) : ''}${s.singer ? ' · 🎤 ' + esc(s.singer) : ''}</div></div>
+        <button class="add" onclick="add(addItem(window._lib[${i}]))">＋ Add</button>
+      </div>`).join('') : '<div class="empty">' + (libFilter === 'fav' ? 'No favorites yet — tap ☆ on a song.' : libFilter === 'history' ? 'Nothing played yet.' :
+        'No songs found.<br>Is the USB drive plugged into the Shield? Try ⚙ → Rescan.') + '</div>');
   }
 
   // ---------- YouTube
@@ -213,6 +278,7 @@
     }
     $('ytList').innerHTML = j.results.length ? j.results.map((v, i) => `
       <div class="item">
+        <button class="star" onclick="toggleFav(window._yt[${i}], this)">☆</button>
         <img src="${esc(v.thumb)}" loading="lazy">
         <div class="info"><div class="t">${esc(v.title)}</div><div class="muted">${esc(v.channel)} ${esc(v.duration)}</div></div>
         <button class="add" onclick="add({type:'youtube',videoId:window._yt[${i}].videoId,title:window._yt[${i}].title})">＋</button>
@@ -224,11 +290,43 @@
     const j = await getJson('/api/settings');
     $('keyState').textContent = j.hasKey ? '(A key is saved.)' : '';
     $('drives').textContent = j.drives || '(not scanned yet)';
-    if (document.activeElement !== $('folderIn')) $('folderIn').value = j.songFolder || '';
+    if (document.activeElement !== $('qrIn')) $('qrIn').value = j.qrAddress || '';
+    loadFolders();
   }
-  async function saveFolder() {
-    await api('settings', { songFolder: $('folderIn').value });
-    toast('Saved — rescanning…'); setTimeout(loadSettings, 3000);
+  async function saveQr() {
+    await api('settings', { qrAddress: $('qrIn').value });
+    toast('Saved — check the new QR code on the TV');
+  }
+  async function loadFolders() {
+    const j = await getJson('/api/folders');
+    $('folderNote').textContent = j.folders.length
+      ? 'Only these folders (and their subfolders) are scanned:'
+      : 'All drives are scanned now (movies and music too). Add your karaoke folder to scan only that.';
+    $('folderList').innerHTML = j.folders.map((f, i) =>
+      `<div class="folder"><span>📁 ${esc(f)}</span><button onclick="removeFolder(${i})">✕</button></div>`).join('');
+    window._folders = j.folders;
+  }
+  async function removeFolder(i) {
+    if (!confirm('Stop scanning ' + window._folders[i] + '?')) return;
+    await api('folders', { remove: window._folders[i] }); loadFolders(); toast('Removed — rescanning…');
+  }
+  async function openPicker(path) {
+    const j = await getJson('/api/browse?path=' + encodeURIComponent(path || ''));
+    $('picker').style.display = 'block';
+    $('pickPath').textContent = j.path ? j.path : 'Choose a drive:';
+    $('pickUse').style.display = j.path ? '' : 'none';
+    $('pickUp').style.display = j.path ? '' : 'none';
+    window._pickParent = j.parent || '';
+    window._pickCur = j.path;
+    window._pickDirs = j.dirs;
+    $('pickDirs').innerHTML = j.dirs.length ? j.dirs.map((d, i) =>
+      `<div class="folder" onclick="openPicker(window._pickDirs[${i}].path)"><span>📁 ${esc(d.name)}</span>›</div>`).join('')
+      : '<div class="muted">No subfolders here.</div>';
+  }
+  async function useFolder() {
+    await api('folders', { add: window._pickCur });
+    $('picker').style.display = 'none';
+    loadFolders(); toast('Saved — scanning only your folders…');
   }
   async function saveKey() {
     await api('settings', { ytKey: $('ytKeyIn').value });

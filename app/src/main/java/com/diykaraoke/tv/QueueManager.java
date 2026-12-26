@@ -33,11 +33,14 @@ public class QueueManager {
 
     public void setListener(Listener l) { listener = l; }
 
-    public void add(Song song, String singer) {
+    public Entry add(Song song, String singer) {
+        Entry e;
         synchronized (this) {
-            queue.add(new Entry(nextKey++, song, singer == null ? "" : singer));
+            e = new Entry(nextKey++, song, singer == null ? "" : singer);
+            queue.add(e);
         }
         notifyListener();
+        return e;
     }
 
     /** Takes the next entry off the queue and marks it as playing. */

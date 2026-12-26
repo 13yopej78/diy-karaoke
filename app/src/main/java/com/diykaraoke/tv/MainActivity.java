@@ -56,9 +56,9 @@ import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-public class MainActivity extends Activity implements KaraokeServer.Controller, QueueManager.Listener {
+public class MainActivity extends Activity implements KaraokeServer.Controller, QueueManager.Listener, TvBrowser.Host {
 
-    private enum Mode { IDLE, INTRO, LOADING, CDG, VIDEO, MIDI, YOUTUBE }
+    private enum Mode { IDLE, INTRO, LOADING, CDG, VIDEO, MIDI, YOUTUBE, EXTERNAL }
 
     private static final int INTRO_MS = 5000;
 
@@ -67,6 +67,10 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private final Library library = new Library();
     private final QueueManager queue = new QueueManager();
     private KaraokeServer server;
+    private Store store;
+    private TvBrowser browser;
+    private boolean leftForExternal = false;
+    private int externalToken = -1;
 
     // Views
     private FrameLayout root;
@@ -102,11 +106,12 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        store = new Store(this);
+        library.setContext(this, store);
         buildUi();
 
-        library.setContext(this);
         queue.setListener(this);
-        server = new KaraokeServer(this, library, queue, this);
+        server = new KaraokeServer(this, library, queue, this, store);
         server.start();
 
         IntentFilter f = new IntentFilter();
@@ -137,11 +142,17 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     protected void onResume() {
         super.onResume();
         refreshSplash();
+        if (mode == Mode.EXTERNAL && leftForExternal) {
+            leftForExternal = false;
+            final int token = externalToken;
+            ui.postDelayed(() -> { if (mode == Mode.EXTERNAL) songFinished(token); }, 800);
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        if (mode == Mode.EXTERNAL) leftForExternal = true;
         if (!paused && (mode == Mode.CDG || mode == Mode.MIDI || mode == Mode.VIDEO || mode == Mode.YOUTUBE)) {
             togglePauseNow();
         }
@@ -159,7 +170,10 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void rescan() {
         new Thread(() -> {
             library.scan();
-            ui.post(this::refreshSplash);
+            ui.post(() -> {
+                refreshSplash();
+                if (browser != null) browser.refresh();
+            });
         }).start();
         refreshSplash();
     }
@@ -203,6 +217,9 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         buildSplash();
         root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
 
+        browser = new TvBrowser(this, library, store, this);
+        root.addView(browser, new FrameLayout.LayoutParams(-1, -1));
+
         introText = new TextView(this);
         introText.setGravity(Gravity.CENTER);
         introText.setTextColor(Color.WHITE);
@@ -233,6 +250,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
         setContentView(root);
         hideAllLayers();
+        browser.setVisibility(View.GONE);
         banner.setVisibility(View.GONE);
         toast.setVisibility(View.GONE);
     }
@@ -298,9 +316,16 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void refreshSplash() {
         String ip = localIp();
         String url = ip == null ? "(not connected to a network)" : "http://" + ip + ":" + KaraokeServer.PORT;
+        String custom = store.get("qrAddress");
+        if (!custom.isEmpty()) {
+            url = custom.contains("://") ? custom : "http://" + custom;
+            if (!url.substring(url.indexOf("://") + 3).contains(":")) url += ":" + KaraokeServer.PORT;
+            ip = "custom";
+        }
         if (!url.equals(serverUrl)) {
             serverUrl = url;
-            splashUrl.setText(url);
+            store.put("currentUrl", url);
+            splashUrl.setText(url + (custom.isEmpty() ? "" : "\n(Shield's own address: http://" + localIp() + ":" + KaraokeServer.PORT + ")"));
             if (ip != null) qrImage.setImageBitmap(qr(url, 512));
         }
         StringBuilder q = new StringBuilder();
@@ -324,7 +349,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             perm = "  ⚠ Storage permission not granted — USB songs can't be read.";
         }
         splashStatus.setText((library.isScanning() ? "Scanning drives…" : library.info()) + perm
-                + "\nRemote: OK = pause · ▶▶ or → twice = skip · ↑ = show queue");
+                + "\nRemote: OK or ↓ = pick songs on TV · ↑ = rescan\nWhile singing: OK = pause · ↓ = pick songs · → twice = skip · ↑ = now/next");
         if (library.isScanning()) ui.postDelayed(this::refreshSplash, 1500);
     }
 
@@ -430,6 +455,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
     private void play(QueueManager.Entry e, int token) {
         mode = Mode.LOADING;
+        store.addHistory(e.song, e.singer);
         Song s = e.song;
         switch (s.type) {
             case CDG:
@@ -551,8 +577,51 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         webView.setVisibility(View.VISIBLE);
         mode = Mode.YOUTUBE;
         ytToken = token;
-        webView.loadUrl("http://127.0.0.1:" + KaraokeServer.PORT + "/ytplayer.html?v=" + s.id);
+        ytSong = s;
+        String html = readAsset("web/ytplayer.html").replace("__VIDEO_ID__", s.id);
+        // Loading the player "from" youtube.com makes many more videos allow playback.
+        webView.loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "utf-8", null);
         showBanner(nowAndNextText(), 8000);
+    }
+
+    private Song ytSong;
+
+    /** Last resort for videos that refuse to play inside apps: open the YouTube app. */
+    private void playInYouTubeApp(Song s, int token) {
+        if (token != playToken) return;
+        webView.loadUrl("about:blank");
+        hideAllLayers();
+        introText.setText("This video only plays in the YouTube app.\n\nOpening YouTube now…\nWhen the song ends, press BACK on the remote\nto return here for the next song.");
+        introText.setVisibility(View.VISIBLE);
+        mode = Mode.EXTERNAL;
+        externalToken = token;
+        ui.postDelayed(() -> {
+            if (token != playToken || mode != Mode.EXTERNAL) return;
+            android.net.Uri uri = android.net.Uri.parse("https://www.youtube.com/watch?v=" + s.id);
+            String[] pkgs = {"com.google.android.youtube.tv", "com.google.android.youtube", "com.teamsmart.videomanager.tv", null};
+            for (String pkg : pkgs) {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, uri);
+                    if (pkg != null) i.setPackage(pkg);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return;
+                } catch (Exception ignored) { }
+            }
+            failAndSkip(token, "Couldn't open the YouTube app — skipping");
+        }, 3500);
+    }
+
+    private String readAsset(String name) {
+        try (InputStream in = getAssets().open(name)) {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            return bo.toString("UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private volatile int ytToken = -1;
@@ -567,10 +636,12 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         public void error(int code) {
             ui.post(() -> {
                 if (mode != Mode.YOUTUBE || ytToken != playToken) return;
-                String msg = (code == 101 || code == 150)
-                        ? "This YouTube video doesn't allow playing in other apps — skipping"
-                        : "YouTube error " + code + " — skipping";
-                failAndSkip(playToken, msg);
+                if ((code == 101 || code == 150 || code == 152 || code == 153) && ytSong != null) {
+                    playInYouTubeApp(ytSong, playToken);
+                    return;
+                }
+                failAndSkip(playToken, code == -1 ? "Can't reach YouTube — check the internet — skipping"
+                        : "YouTube error " + code + " — skipping");
             });
         }
 
@@ -688,6 +759,18 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (browser != null && browser.getVisibility() == View.VISIBLE) {
+            int k = event.getKeyCode();
+            if (k == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_UP) browser.onBack();
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) { togglePauseNow(); return true; }
+                if (k == KeyEvent.KEYCODE_MEDIA_NEXT || k == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { skipNow(); return true; }
+            }
+            return super.dispatchKeyEvent(event);
+        }
         if (event.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event);
         boolean playing = mode != Mode.IDLE;
         switch (event.getKeyCode()) {
@@ -696,8 +779,8 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_MEDIA_PLAY:
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                if (playing) { togglePauseNow(); return true; }
-                if (queue.size() > 0) { startNext(); return true; }
+                if (playing) togglePauseNow();
+                else openBrowser();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_NEXT:
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
@@ -715,10 +798,12 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
                 }
                 return true;
             case KeyEvent.KEYCODE_DPAD_UP:
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-            case KeyEvent.KEYCODE_MENU:
                 if (playing) showBanner(nowAndNextText(), 8000);
                 else rescan();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_MENU:
+                openBrowser();
                 return true;
             case KeyEvent.KEYCODE_BACK:
                 if (playing) {
@@ -736,6 +821,38 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             default:
                 return super.dispatchKeyEvent(event);
         }
+    }
+
+    // ---------------------------------------------------------------- TV browser host
+
+    private void openBrowser() {
+        browser.open();
+    }
+
+    @Override
+    public void closeBrowser() {
+        browser.setVisibility(View.GONE);
+        refreshSplash();
+    }
+
+    @Override
+    public void addToQueue(Song s, String singer, boolean playNext) {
+        QueueManager.Entry e = queue.add(s, singer);
+        if (playNext) queue.move(e.key, -100);
+        showToast("Added: " + s.title + (playNext ? "  (next)" : "  (#" + queue.size() + " in queue)"));
+    }
+
+    @Override
+    public void rescanLibrary() {
+        rescan();
+    }
+
+    @Override
+    public void settingsChanged() {
+        ui.post(() -> {
+            serverUrl = "";
+            refreshSplash();
+        });
     }
 
     // ---------------------------------------------------------------- helpers
