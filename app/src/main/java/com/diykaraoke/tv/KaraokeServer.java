@@ -141,6 +141,7 @@ public class KaraokeServer {
                 o.put("library", library.all().size());
                 o.put("scanning", library.isScanning());
                 o.put("libraryInfo", library.info());
+                o.put("drives", library.rootsReport());
                 sendJson(out, o);
                 return;
             }
@@ -236,8 +237,14 @@ public class KaraokeServer {
                 if (method.equals("POST") && body.has("ytKey")) {
                     prefs().edit().putString("ytKey", body.optString("ytKey").trim()).apply();
                 }
+                if (method.equals("POST") && body.has("songFolder")) {
+                    prefs().edit().putString("songFolder", body.optString("songFolder").trim()).apply();
+                    new Thread(library::scan).start();
+                }
                 String key = prefs().getString("ytKey", "");
-                sendJson(out, new JSONObject().put("hasKey", !key.isEmpty()));
+                sendJson(out, new JSONObject().put("hasKey", !key.isEmpty())
+                        .put("songFolder", prefs().getString("songFolder", ""))
+                        .put("drives", library.rootsReport()));
                 return;
             }
             default:

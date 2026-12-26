@@ -18,10 +18,73 @@ public class YouTube {
             + "(KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
     public static JSONArray search(String query, String apiKey) throws Exception {
+        StringBuilder errors = new StringBuilder();
         if (apiKey != null && !apiKey.trim().isEmpty()) {
-            return searchApi(query, apiKey.trim());
+            try {
+                return searchApi(query, apiKey.trim());
+            } catch (Exception e) {
+                errors.append("API key: ").append(e.getMessage()).append(". ");
+            }
         }
-        return searchPage(query);
+        try {
+            JSONArray r = searchInnertube(query);
+            if (r.length() > 0) return r;
+            errors.append("method 1: no results. ");
+        } catch (Exception e) {
+            errors.append("method 1: ").append(e.getMessage()).append(". ");
+        }
+        try {
+            JSONArray r = searchPage(query);
+            if (r.length() > 0) return r;
+            errors.append("method 2: no results. ");
+        } catch (Exception e) {
+            errors.append("method 2: ").append(e.getMessage()).append(". ");
+        }
+        throw new Exception(errors.toString().trim());
+    }
+
+    /** Same search the YouTube website uses internally; needs no key. */
+    private static JSONArray searchInnertube(String query) throws Exception {
+        JSONObject client = new JSONObject();
+        client.put("clientName", "WEB");
+        client.put("clientVersion", "2.20241210.01.00");
+        client.put("hl", "en");
+        client.put("gl", "US");
+        JSONObject body = new JSONObject();
+        body.put("context", new JSONObject().put("client", client));
+        body.put("query", query);
+        body.put("params", "EgIQAQ=="); // videos only
+        String res = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", body.toString());
+        JSONArray out = new JSONArray();
+        collect(new JSONObject(res), out, 0);
+        return out;
+    }
+
+    static String post(String url, String json) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(15000);
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("User-Agent", UA);
+        c.setRequestProperty("Content-Type", "application/json");
+        c.setRequestProperty("Origin", "https://www.youtube.com");
+        c.setRequestProperty("X-Youtube-Client-Name", "1");
+        c.setRequestProperty("X-Youtube-Client-Version", "2.20241210.01.00");
+        c.setRequestProperty("Cookie", "CONSENT=YES+cb; SOCS=CAI");
+        java.io.OutputStream os = c.getOutputStream();
+        os.write(json.getBytes("UTF-8"));
+        os.close();
+        int code = c.getResponseCode();
+        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        if (in == null) throw new Exception("HTTP " + code);
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        in.close();
+        if (code >= 400) throw new Exception("HTTP " + code);
+        return bo.toString("UTF-8");
     }
 
     private static JSONArray searchApi(String query, String key) throws Exception {
@@ -63,7 +126,7 @@ public class YouTube {
     }
 
     private static void collect(Object node, JSONArray out, int depth) throws Exception {
-        if (depth > 40 || out.length() >= 30) return;
+        if (depth > 60 || out.length() >= 30) return;
         if (node instanceof JSONObject) {
             JSONObject o = (JSONObject) node;
             JSONObject vr = o.optJSONObject("videoRenderer");

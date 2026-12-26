@@ -22,21 +22,87 @@ public class Library {
 
     public synchronized Song get(String id) { return byId.get(id); }
 
-    /** Folders to scan: every mounted drive under /storage plus internal storage. */
-    public static List<File> roots() {
-        List<File> roots = new ArrayList<>();
-        File storage = new File("/storage");
-        File[] vols = storage.listFiles();
-        if (vols != null) {
+    private android.content.Context context;
+    private volatile String rootsReport = "";
+
+    public void setContext(android.content.Context c) { context = c.getApplicationContext(); }
+    public String rootsReport() { return rootsReport; }
+
+    /** Extra folder typed in by the user on the phone page (optional). */
+    private String extraFolder() {
+        if (context == null) return "";
+        return context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                .getString("songFolder", "").trim();
+    }
+
+    /**
+     * Folders to scan. On Android 11 the /storage folder itself usually can't be listed,
+     * so USB drives are found through the system's storage list instead.
+     */
+    public List<File> roots() {
+        java.util.LinkedHashMap<String, File> found = new java.util.LinkedHashMap<>();
+        StringBuilder report = new StringBuilder();
+
+        String extra = extraFolder();
+        if (!extra.isEmpty()) addRoot(found, report, new File(extra), "your folder");
+
+        if (context != null) {
+            try {
+                android.os.storage.StorageManager sm =
+                        (android.os.storage.StorageManager) context.getSystemService(android.content.Context.STORAGE_SERVICE);
+                for (android.os.storage.StorageVolume v : sm.getStorageVolumes()) {
+                    File dir = null;
+                    if (android.os.Build.VERSION.SDK_INT >= 30) dir = v.getDirectory();
+                    if (dir == null) {
+                        try {
+                            Object path = v.getClass().getMethod("getPath").invoke(v);
+                            if (path != null) dir = new File(path.toString());
+                        } catch (Exception ignored) { }
+                    }
+                    if (dir != null) addRoot(found, report, dir, v.isRemovable() ? "USB" : "internal");
+                }
+            } catch (Exception e) {
+                report.append("storage list failed: ").append(e.getMessage()).append("; ");
+            }
+            try {
+                for (File f : context.getExternalFilesDirs(null)) {
+                    if (f == null) continue;
+                    String p = f.getPath();
+                    int i = p.indexOf("/Android/data/");
+                    if (i > 0) addRoot(found, report, new File(p.substring(0, i)), "app dir");
+                }
+            } catch (Exception ignored) { }
+        }
+
+        for (String parent : new String[]{"/storage", "/mnt/media_rw", "/mnt/usb", "/mnt"}) {
+            File[] vols = new File(parent).listFiles();
+            if (vols == null) continue;
             for (File v : vols) {
                 String n = v.getName();
-                if (n.equals("emulated") || n.equals("self") || n.equals("sdcard0")) continue;
-                if (v.isDirectory() && v.canRead()) roots.add(v);
+                if (n.equals("emulated") || n.equals("self") || n.equals("sdcard0") || n.equals("runtime")
+                        || n.equals("user") || n.equals("secure") || n.equals("asec") || n.equals("obb")
+                        || n.equals("appfuse") || n.equals("expand") || n.equals("pass_through")
+                        || n.equals("installer") || n.equals("androidwritable") || n.equals("media_rw")
+                        || n.equals("vendor") || n.equals("product") || n.equals("sdcard")) continue;
+                if (v.isDirectory()) addRoot(found, report, v, parent);
             }
         }
-        File internal = new File("/storage/emulated/0");
-        if (internal.canRead()) roots.add(internal);
-        return roots;
+        addRoot(found, report, new File("/storage/emulated/0"), "internal");
+        rootsReport = report.toString();
+        return new ArrayList<>(found.values());
+    }
+
+    private static void addRoot(java.util.Map<String, File> found, StringBuilder report, File dir, String label) {
+        String key;
+        try { key = dir.getCanonicalPath(); } catch (Exception e) { key = dir.getPath(); }
+        if (found.containsKey(key)) return;
+        // The same drive can show up under several paths (e.g. /storage/1A2B-3C4D and /mnt/media_rw/1A2B-3C4D).
+        for (File f : found.values()) {
+            if (f.getName().equals(dir.getName()) && !dir.getName().equals("0")) return;
+        }
+        boolean ok = dir.isDirectory() && dir.canRead() && dir.listFiles() != null;
+        report.append(dir.getPath()).append(" (").append(label).append(ok ? ", ok" : ", NOT readable").append(")\n");
+        if (ok) found.put(key, dir);
     }
 
     public void scan() {
@@ -64,6 +130,8 @@ public class Library {
                 sb.append(roots.get(i).getPath());
             }
             if (roots.isEmpty()) sb.append("(no readable drives — check storage permission)");
+            sb.append(roots.size() == 1 && roots.get(0).getPath().startsWith("/storage/emulated")
+                    ? "\nUSB drive not found — see the ⚙ page on your phone for details" : "");
             lastScanInfo = sb.toString();
         } finally {
             scanning = false;

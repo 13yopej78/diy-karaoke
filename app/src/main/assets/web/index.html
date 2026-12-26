@@ -95,6 +95,10 @@
       <b>Song library</b>
       <p class="muted" id="libStatus"></p>
       <button class="btn" onclick="api('rescan').then(()=>toast('Rescanning drives…'))">🔄 Rescan USB drives</button>
+      <p class="muted" style="margin-top:12px">Drives the app checked:</p>
+      <pre class="muted" id="drives" style="white-space:pre-wrap;font-size:12px;margin:0 0 10px"></pre>
+      <p class="muted">Songs still missing? Type the folder path here (e.g. <b>/storage/1A2B-3C4D/Karaoke</b>). Subfolders are included.</p>
+      <div class="search"><input type="text" id="folderIn" placeholder="/storage/XXXX-XXXX/Songs"><button class="btn" onclick="saveFolder()">Save</button></div>
     </div>
     <div class="set">
       <b>YouTube API key (optional)</b>
@@ -202,7 +206,11 @@
     $('ytList').innerHTML = '<div class="empty">Searching…</div>';
     const j = await getJson('/api/youtube?karaoke=' + ($('ytKar').checked ? 1 : 0) + '&q=' + encodeURIComponent(q));
     window._yt = j.results;
-    if (j.error) { $('ytList').innerHTML = '<div class="empty">' + esc(j.error) + '</div>'; return; }
+    if (j.error) {
+      $('ytList').innerHTML = '<div class="empty">' + esc(j.error) +
+        '<br><br>Fix: add a free YouTube API key under ⚙ (see the setup steps).</div>';
+      return;
+    }
     $('ytList').innerHTML = j.results.length ? j.results.map((v, i) => `
       <div class="item">
         <img src="${esc(v.thumb)}" loading="lazy">
@@ -215,6 +223,12 @@
   async function loadSettings() {
     const j = await getJson('/api/settings');
     $('keyState').textContent = j.hasKey ? '(A key is saved.)' : '';
+    $('drives').textContent = j.drives || '(not scanned yet)';
+    if (document.activeElement !== $('folderIn')) $('folderIn').value = j.songFolder || '';
+  }
+  async function saveFolder() {
+    await api('settings', { songFolder: $('folderIn').value });
+    toast('Saved — rescanning…'); setTimeout(loadSettings, 3000);
   }
   async function saveKey() {
     await api('settings', { ytKey: $('ytKeyIn').value });

@@ -104,6 +104,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         buildUi();
 
+        library.setContext(this);
         queue.setListener(this);
         server = new KaraokeServer(this, library, queue, this);
         server.start();
