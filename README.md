@@ -1,6 +1,6 @@
 # Meowke — karaoke for Android TV (NVIDIA Shield)
 
-![Meowke](app/src/main/res/drawable-nodpi/logo.png)
+![Meowke](branding/meowke_icon_1024.png)
 
 A karaoke app for Android TV that plays:
 
