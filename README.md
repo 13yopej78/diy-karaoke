@@ -1,4 +1,6 @@
-# DIY Karaoke for Android TV (NVIDIA Shield)
+# Meowke — karaoke for Android TV (NVIDIA Shield)
+
+![Meowke](app/src/main/res/drawable-nodpi/logo.png)
 
 A karaoke app for Android TV that plays:
 

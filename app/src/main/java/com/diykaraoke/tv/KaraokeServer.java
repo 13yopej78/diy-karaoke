@@ -197,6 +197,9 @@ public class KaraokeServer {
             case "/index.html":
                 sendAsset(out, "web/index.html", "text/html; charset=utf-8");
                 return;
+            case "/logo.png":
+                sendAsset(out, "web/logo.png", "image/png");
+                return;
             case "/ytplayer.html":
                 sendAsset(out, "web/ytplayer.html", "text/html; charset=utf-8");
                 return;

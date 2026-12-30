@@ -441,7 +441,7 @@ public class TvBrowser extends LinearLayout {
         in.setHint("4-digit PIN");
         new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("🔒 Admin PIN")
-                .setMessage("This setting is for the admin only.\n\nForgot the PIN? Shield Settings → Apps → DIY Karaoke → Clear data "
+                .setMessage("This setting is for the admin only.\n\nForgot the PIN? Shield Settings → Apps → Meowke → Clear data "
                         + "(this also clears favorites and settings).")
                 .setView(in)
                 .setPositiveButton("OK", (d, w) -> {

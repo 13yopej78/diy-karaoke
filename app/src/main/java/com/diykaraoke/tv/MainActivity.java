@@ -297,12 +297,20 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.logo);
+        titleRow.addView(logo, new LinearLayout.LayoutParams(dp(96), dp(96)));
         TextView title = new TextView(this);
-        title.setText("🎤 DIY Karaoke");
-        title.setTextColor(Color.rgb(255, 210, 60));
-        title.setTextSize(40);
+        title.setText("Meowke");
+        title.setTextColor(Color.rgb(255, 212, 59));
+        title.setTextSize(48);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        left.addView(title);
+        title.setPadding(dp(16), 0, 0, 0);
+        titleRow.addView(title);
+        left.addView(titleRow);
 
         TextView how = new TextView(this);
         how.setText("Scan the QR code with your phone (same Wi-Fi)\nto search songs and add them to the queue.");
