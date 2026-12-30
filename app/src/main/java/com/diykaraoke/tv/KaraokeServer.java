@@ -151,7 +151,7 @@ public class KaraokeServer {
 
     private static final java.util.Set<String> ADMIN_ONLY = new java.util.HashSet<>(java.util.Arrays.asList(
             "/api/browse", "/api/background", "/api/folders", "/api/settings", "/api/rescan",
-            "/api/clear", "/api/history/clear", "/api/move", "/api/pin"));
+            "/api/clear", "/api/history/clear", "/api/move", "/api/pin", "/api/soundfont"));
 
     private void route(OutputStream out, String method, String path, Map<String, String> params, JSONObject body,
                        String token, String client) throws Exception {
@@ -284,6 +284,19 @@ public class KaraokeServer {
                 sendJson(out, new JSONObject().put("ok", true).put("folder", f)
                         .put("enabled", store.backgroundOn())
                         .put("count", Library.backgroundVideos(f).size()));
+                return;
+            }
+            case "/api/soundfont": {
+                if (method.equals("POST") && body.has("path")) {
+                    store.put("soundfont", body.optString("path"));
+                    controller.settingsChanged();
+                }
+                JSONArray opts = new JSONArray();
+                for (java.io.File f : library.soundFonts()) {
+                    opts.put(new JSONObject().put("path", f.getPath()).put("name", f.getName())
+                            .put("mb", Math.round(f.length() / 1048576.0)));
+                }
+                sendJson(out, new JSONObject().put("ok", true).put("current", store.get("soundfont")).put("options", opts));
                 return;
             }
             case "/api/folders": {

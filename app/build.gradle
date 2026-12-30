@@ -14,6 +14,17 @@ android {
         targetSdk 29
         versionCode (System.getenv("GITHUB_RUN_NUMBER") ? System.getenv("GITHUB_RUN_NUMBER").toInteger() : 1)
         versionName "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        ndk {
+            // NVIDIA Shield and most Android TV boxes are ARM
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+
+    // Small C synthesizer that plays MIDI songs through SoundFont (.sf2) files
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+        }
     }
 
     signingConfigs {

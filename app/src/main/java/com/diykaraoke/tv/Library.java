@@ -12,6 +12,11 @@ import java.util.Map;
 public class Library {
 
     private volatile List<Song> songs = new ArrayList<>();
+    private volatile List<File> soundFonts = new ArrayList<>();
+    private List<File> foundFonts = new ArrayList<>();
+
+    /** SoundFont (.sf2) files found in the song folders. */
+    public List<File> soundFonts() { return soundFonts; }
     private final Map<String, Song> byId = new HashMap<>();
     private volatile boolean scanning = false;
     private volatile String lastScanInfo = "Not scanned yet";
@@ -176,11 +181,13 @@ public class Library {
         try {
             List<File> roots = scanRoots();
             List<Song> found = new ArrayList<>();
+            foundFonts = new ArrayList<>();
             for (File r : roots) {
                 boolean internal = r.getPath().startsWith("/storage/emulated");
                 walk(r, found, 0, internal);
             }
             Collections.sort(found, (a, b) -> a.title.compareToIgnoreCase(b.title));
+            soundFonts = foundFonts;
             Map<String, Song> map = new HashMap<>();
             for (Song s : found) map.put(s.id, s);
             synchronized (this) {
@@ -236,6 +243,9 @@ public class Library {
             switch (ext) {
                 case "cdg":
                     cdgs.put(key, f);
+                    break;
+                case "sf2":
+                    foundFonts.add(f);
                     break;
                 case "mp3": case "m4a": case "ogg": case "wav": case "flac": case "aac":
                     audios.put(key, f);

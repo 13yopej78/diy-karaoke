@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.18.1)
+project(sfsynth C)
+add_library(sfsynth SHARED sfsynth.c)
+target_compile_options(sfsynth PRIVATE -O3 -ffast-math)
+target_link_libraries(sfsynth m log)

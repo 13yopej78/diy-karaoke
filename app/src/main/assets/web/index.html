@@ -159,6 +159,11 @@
       </div>
     </div>
     <div class="set">
+      <b>🎹 MIDI sound</b>
+      <p class="muted">Instrument sounds for MIDI songs. Put SoundFont files (.sf2) in your song folder and rescan; they appear here. Changing it while a MIDI song plays switches right away, so you can compare.</p>
+      <select id="sfSel" onchange="saveSf()" style="width:100%;padding:10px;border-radius:10px;font-size:16px"></select>
+    </div>
+    <div class="set">
       <b>Phone address (QR code)</b>
       <p class="muted">Only needed if phones and the Shield are on different routers. Leave empty for automatic.</p>
       <div class="search"><input type="text" id="qrIn" placeholder="e.g. 192.168.1.50:5555"><button class="btn" onclick="saveQr()">Save</button></div>
@@ -372,6 +377,7 @@
     if (document.activeElement !== $('qrIn')) $('qrIn').value = j.qrAddress || '';
     loadFolders();
     loadBg();
+    loadSf();
   }
   async function saveQr() {
     await api('settings', { qrAddress: $('qrIn').value });
@@ -410,6 +416,13 @@
     $('bgToggle').textContent = j.enabled ? 'Turn off' : 'Turn on';
     $('bgToggle').style.display = j.folder ? '' : 'none';
   }
+  async function loadSf() {
+    const j = await getJson('/api/soundfont');
+    if (!j.options) return;
+    const opts = [{ path: '', name: 'Android built-in' }].concat(j.options);
+    $('sfSel').innerHTML = opts.map(o => `<option value="${esc(o.path)}" ${o.path === j.current ? 'selected' : ''}>${esc(o.name)}${o.mb ? ' (' + o.mb + ' MB)' : ''}</option>`).join('');
+  }
+  async function saveSf() { await api('soundfont', { path: $('sfSel').value }); toast('MIDI sound changed'); }
   async function toggleBg() { await api('background', { enabled: !window._bgOn }); loadBg(); }
   async function useFolder() {
     if (window._pickTarget === 'background') {

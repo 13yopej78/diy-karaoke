@@ -553,23 +553,81 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         }
     }
 
+    // MIDI songs: Android's built-in synthesizer, or a SoundFont chosen in the settings.
+    private SoundFontPlayer sfPlayer;
+    private byte[] midiData;
+    private MidiLyrics midiLyrics;
+    private String midiTitle;
+    private String midiSoundInUse = "";
+
     private void playMidi(Song s, int token) {
+        midiTitle = s.title;
+        loadMidi(s.path, token, 0, false);
+    }
+
+    /** Loads the MIDI song with the chosen sound. startMs > 0 continues from that point (when switching sound). */
+    private void loadMidi(String path, int token, long startMs, boolean reuseData) {
+        final String sf = store.get("soundfont");
+        final byte[] cached = reuseData ? midiData : null;
+        if (startMs == 0 && !reuseData) {
+            introText.setText((introText.getVisibility() == View.VISIBLE ? introText.getText() + "\n\n" : "")
+                    + (sf.isEmpty() ? "" : "Loading SoundFont…"));
+        }
         worker.execute(() -> {
             try {
-                byte[] data = readAll(new File(s.path));
-                MidiLyrics lyrics = MidiLyrics.parse(data);
-                File dir = new File(getCacheDir(), "midi");
-                dir.mkdirs();
-                File copy = new File(dir, "song.mid");
-                try (OutputStream os = new FileOutputStream(copy)) { os.write(data); }
-                ui.post(() -> startMidi(copy, lyrics, s.title, token));
-            } catch (Exception ex) {
+                byte[] data = cached != null ? cached : readAll(new File(path));
+                MidiLyrics lyrics = cached != null && midiLyrics != null ? midiLyrics : MidiLyrics.parse(data);
+                String problem = null;
+                SoundFontPlayer sp = null;
+                if (!sf.isEmpty()) {
+                    if (!new File(sf).canRead()) problem = "SoundFont not found — using the built-in sound";
+                    else if (!SoundFontPlayer.ensureFont(sf)) problem = "Couldn't load that SoundFont — using the built-in sound";
+                    else {
+                        sp = SoundFontPlayer.create(data);
+                        if (sp == null) problem = "Couldn't play this MIDI with the SoundFont — using the built-in sound";
+                    }
+                }
+                File copy = null;
+                if (sp == null) {
+                    File dir = new File(getCacheDir(), "midi");
+                    dir.mkdirs();
+                    copy = new File(dir, "song.mid");
+                    try (OutputStream os = new FileOutputStream(copy)) { os.write(data); }
+                }
+                final SoundFontPlayer fsp = sp;
+                final File fcopy = copy;
+                final String fproblem = problem;
+                ui.post(() -> {
+                    midiData = data;
+                    midiLyrics = lyrics;
+                    if (fproblem != null) showToast(fproblem);
+                    if (fsp != null) startMidiSoundFont(fsp, lyrics, token, startMs, sf);
+                    else startMidi(fcopy, lyrics, midiTitle, token, startMs);
+                });
+            } catch (Throwable ex) {
                 ui.post(() -> failAndSkip(token, "Can't read MIDI file: " + ex.getMessage()));
             }
         });
     }
 
-    private void startMidi(File file, MidiLyrics lyrics, String title, int token) {
+    private void startMidiSoundFont(SoundFontPlayer sp, MidiLyrics lyrics, int token, long startMs, String sf) {
+        if (token != playToken) { sp.release(); return; }
+        sfPlayer = sp;
+        midiSoundInUse = sf;
+        if (startMs > 0) sp.seek(startMs);
+        applySongParams();
+        hideAllLayers();
+        lyricsView.setTransparent(startBackground());
+        lyricsView.setVisibility(View.VISIBLE);
+        mode = Mode.MIDI;
+        sp.start(() -> ui.post(() -> { if (sfPlayer == sp) songFinished(token); }));
+        if (paused) sp.setPaused(true);
+        lyricsView.start(lyrics, lyrics.title.isEmpty() ? midiTitle : lyrics.title, this::audioPosition);
+        if (startMs == 0) showBanner(nowAndNextText(), 8000);
+        else showBanner("🎹 MIDI sound: " + new File(sf).getName(), 3000);
+    }
+
+    private void startMidi(File file, MidiLyrics lyrics, String title, int token, long startMs) {
         if (token != playToken) return;
         try {
             MediaPlayer mp = new MediaPlayer();
@@ -580,16 +638,38 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             mp.setOnErrorListener((m, what, extra) -> { failAndSkip(token, "MIDI error (" + what + ")"); return true; });
             mp.prepare();
             player = mp;
+            midiSoundInUse = "";
             hideAllLayers();
             lyricsView.setTransparent(startBackground());
             lyricsView.setVisibility(View.VISIBLE);
             mode = Mode.MIDI;
+            if (startMs > 0) mp.seekTo((int) startMs);
             mp.start();
+            if (paused) mp.pause();
             lyricsView.start(lyrics, lyrics.title.isEmpty() ? title : lyrics.title, this::audioPosition);
-            showBanner(nowAndNextText(), 8000);
+            if (startMs == 0) showBanner(nowAndNextText(), 8000);
+            else showBanner("🎹 MIDI sound: Android built-in", 3000);
         } catch (Exception ex) {
             failAndSkip(token, "Can't play MIDI: " + ex.getMessage());
         }
+    }
+
+    /** The MIDI sound setting changed while a MIDI song plays: continue the song with the new sound. */
+    private void switchMidiSoundIfNeeded() {
+        if (mode != Mode.MIDI || midiData == null) return;
+        String want = store.get("soundfont");
+        if (want.equals(midiSoundInUse)) return;
+        long pos = audioPosition();
+        lyricsView.stop();
+        if (sfPlayer != null) { sfPlayer.release(); sfPlayer = null; }
+        if (player != null) {
+            try { player.stop(); } catch (Exception ignored) { }
+            try { player.release(); } catch (Exception ignored) { }
+            player = null;
+        }
+        mode = Mode.LOADING;
+        if (!want.isEmpty()) showBanner("🎹 Loading SoundFont…", 4000);
+        loadMidi(null, playToken, Math.max(1, pos), true);
     }
 
     // ---------------------------------------------------------------- video player (local videos, YouTube, backgrounds)
@@ -965,6 +1045,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     }
 
     private long audioPosition() {
+        if (sfPlayer != null) return sfPlayer.positionMs();
         if (mode == Mode.CDG && exo != null && exoUse == ExoUse.SONG) {
             try { return exo.getCurrentPosition(); } catch (Exception e) { return -1; }
         }
@@ -976,6 +1057,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void stopPlayback() {
         cdgView.stop();
         lyricsView.stop();
+        if (sfPlayer != null) { sfPlayer.release(); sfPlayer = null; }
         if (player != null) {
             try { player.stop(); } catch (Exception ignored) { }
             try { player.release(); } catch (Exception ignored) { }
@@ -999,6 +1081,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     public void restart() {
         ui.post(() -> {
             if (mode == Mode.YOUTUBE) webView.evaluateJavascript("restart()", null);
+            else if (sfPlayer != null) sfPlayer.seek(0);
             else if (exoSong()) exo.seekTo(0);
             else if (player != null) { try { player.seekTo(0); } catch (Exception ignored) { } }
         });
@@ -1008,6 +1091,11 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private boolean applySongParams() {
         float pitch = (float) Math.pow(2, semitones / 12.0);
         try {
+            if (sfPlayer != null) {
+                sfPlayer.setTranspose(semitones);
+                sfPlayer.setTempo(tempo);
+                return true;
+            }
             if (exo != null && exoUse == ExoUse.SONG) {
                 exo.setPlaybackParameters(new PlaybackParameters(tempo, pitch));
                 return true;
@@ -1027,7 +1115,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
     private boolean songAdjustable() {
         if (mode == Mode.YOUTUBE) { showToast("Key, tempo and voice removal need the in-app YouTube player — not available for this video"); return false; }
-        if (exoSong() || ((mode == Mode.MIDI) && player != null)) return true;
+        if (exoSong() || ((mode == Mode.MIDI) && (player != null || sfPlayer != null))) return true;
         return false;
     }
 
@@ -1097,6 +1185,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void togglePauseNow() {
         switch (mode) {
             case MIDI:
+                if (sfPlayer != null) { sfPlayer.setPaused(!paused); paused = !paused; break; }
                 if (player == null) return;
                 if (paused) player.start(); else player.pause();
                 paused = !paused;
@@ -1192,6 +1281,33 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
     /** Remote ← button: key, tempo and voice controls. Reopens after each choice so you can press several times. */
     private void showSongControls() {
+        if (mode == Mode.MIDI) {
+            String cur = store.get("soundfont");
+            String[] items = {
+                    "♯  Key up   (now " + (semitones > 0 ? "+" : "") + semitones + ")",
+                    "♭  Key down",
+                    "⏩  Tempo faster   (now " + Math.round(tempo * 100) + "%)",
+                    "⏪  Tempo slower",
+                    "🎹  MIDI sound: " + (cur.isEmpty() ? "Android built-in" : new File(cur).getName()),
+                    "↺  Reset key and tempo",
+                    "Close"};
+            new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Song controls")
+                    .setItems(items, (d, which) -> {
+                        switch (which) {
+                            case 0: changeKey(1); break;
+                            case 1: changeKey(-1); break;
+                            case 2: changeTempo(5); break;
+                            case 3: changeTempo(-5); break;
+                            case 4: showMidiSoundPicker(); return;
+                            case 5: changeKey(0); changeTempo(0); break;
+                            default: return;
+                        }
+                        ui.postDelayed(this::showSongControls, 300);
+                    })
+                    .show();
+            return;
+        }
         String[] items = {
                 "♯  Key up   (now " + (semitones > 0 ? "+" : "") + semitones + ")",
                 "♭  Key down",
@@ -1214,6 +1330,29 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
                     }
                     ui.postDelayed(this::showSongControls, 300);
                 })
+                .show();
+    }
+
+    /** Pick the MIDI sound; a playing MIDI song switches right away so you can compare. */
+    private void showMidiSoundPicker() {
+        List<File> fonts = library.soundFonts();
+        String cur = store.get("soundfont");
+        String[] items = new String[fonts.size() + 1];
+        int checked = 0;
+        items[0] = "Android built-in";
+        for (int i = 0; i < fonts.size(); i++) {
+            File f = fonts.get(i);
+            items[i + 1] = f.getName() + "  (" + Math.round(f.length() / 1048576.0) + " MB)";
+            if (f.getPath().equals(cur)) checked = i + 1;
+        }
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(fonts.isEmpty() ? "MIDI sound — no .sf2 files found in your song folders" : "MIDI sound")
+                .setSingleChoiceItems(items, checked, (d, which) -> {
+                    store.put("soundfont", which == 0 ? "" : fonts.get(which - 1).getPath());
+                    d.dismiss();
+                    switchMidiSoundIfNeeded();
+                })
+                .setNegativeButton("Close", null)
                 .show();
     }
 
@@ -1248,6 +1387,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             refreshSplash();
             bgLoadedFolder = null; // reload background videos if the folder changed
             bgFailedFolder = null;
+            switchMidiSoundIfNeeded();
             if (bgShowing && bgExo != null) { bgExo.pause(); bgExo.clearVideoSurfaceView(videoSurface); bgShowing = false; }
             updateBackground();
         });

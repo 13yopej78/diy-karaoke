@@ -104,6 +104,7 @@ public class TvBrowser extends LinearLayout {
         menuButton("▶  YouTube search", () -> go(this::showYouTube));
         menuButton("📁  Song folders 🔒", () -> requireAdmin(() -> go(this::showFolders)));
         menuButton("🎞  Background videos 🔒", () -> requireAdmin(() -> go(this::showBackground)));
+        menuButton("🎹  MIDI sound 🔒", () -> requireAdmin(() -> go(this::showMidiSound)));
         menuButton("📱  Phone address 🔒", () -> requireAdmin(() -> go(this::showAddress)));
         menuButton("🔑  Admin PIN 🔒", () -> requireAdmin(() -> go(this::showPin)));
         menuButton("✕  Close", host::closeBrowser);
@@ -457,6 +458,36 @@ public class TvBrowser extends LinearLayout {
                 .setNegativeButton("Cancel", null)
                 .show();
         in.requestFocus();
+    }
+
+    private void showMidiSound() {
+        view = "midisound";
+        setSearch(false, "");
+        header.setText("🎹 MIDI sound");
+        String cur = store.get("soundfont");
+        List<java.io.File> fonts = library.soundFonts();
+        hint.setText("Choose the instrument sounds for MIDI songs. Put SoundFont files (.sf2) anywhere in your song folder, "
+                + "then rescan. Tip: while a MIDI song plays, press ← on the remote to switch and compare.");
+        List<Row> rows = new ArrayList<>();
+        Row b = new Row();
+        b.title = (cur.isEmpty() ? "✔  " : "     ") + "Android built-in";
+        b.sub = "Small and basic, always available";
+        b.action = () -> { store.put("soundfont", ""); host.settingsChanged(); showMidiSound(); };
+        rows.add(b);
+        for (java.io.File f : fonts) {
+            Row r = new Row();
+            r.title = (f.getPath().equals(cur) ? "✔  " : "     ") + f.getName();
+            r.sub = Math.round(f.length() / 1048576.0) + " MB · " + f.getParent();
+            r.action = () -> { store.put("soundfont", f.getPath()); host.settingsChanged(); showMidiSound(); };
+            rows.add(r);
+        }
+        if (fonts.isEmpty()) {
+            Row n = new Row();
+            n.title = "No .sf2 files found yet";
+            n.sub = "Copy a SoundFont (e.g. GeneralUser GS) into your song folder, then Song folders → Rescan";
+            rows.add(n);
+        }
+        setRows(rows);
     }
 
     private void showPin() {
