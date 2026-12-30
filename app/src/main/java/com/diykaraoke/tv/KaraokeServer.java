@@ -107,12 +107,16 @@ public class KaraokeServer {
             String method = parts[0];
             String target = parts.length > 1 ? parts[1] : "/";
             int contentLength = 0;
+            String token = "", client = "";
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int c = line.indexOf(':');
-                if (c > 0 && line.substring(0, c).trim().equalsIgnoreCase("content-length")) {
-                    contentLength = Integer.parseInt(line.substring(c + 1).trim());
-                }
+                if (c <= 0) continue;
+                String name = line.substring(0, c).trim();
+                String value = line.substring(c + 1).trim();
+                if (name.equalsIgnoreCase("content-length")) contentLength = Integer.parseInt(value);
+                else if (name.equalsIgnoreCase("x-admin-token")) token = value;
+                else if (name.equalsIgnoreCase("x-client-id")) client = value;
             }
             byte[] body = new byte[Math.min(contentLength, 1 << 20)];
             int read = 0;
@@ -132,7 +136,7 @@ public class KaraokeServer {
             if (body.length > 0) {
                 try { json = new JSONObject(new String(body, "UTF-8")); } catch (Exception ignored) { }
             }
-            route(socket.getOutputStream(), method, path, params, json);
+            route(socket.getOutputStream(), method, path, params, json, token, client);
         } catch (Exception e) {
             Log.w(TAG, "request failed", e);
         } finally {
@@ -140,9 +144,53 @@ public class KaraokeServer {
         }
     }
 
-    private void route(OutputStream out, String method, String path, Map<String, String> params, JSONObject body) throws Exception {
+    private int failedLogins = 0;
+    private long lockedUntil = 0;
+
+    private static final java.util.Set<String> ADMIN_ONLY = new java.util.HashSet<>(java.util.Arrays.asList(
+            "/api/browse", "/api/background", "/api/folders", "/api/settings", "/api/rescan",
+            "/api/clear", "/api/history/clear", "/api/move", "/api/pin"));
+
+    private void route(OutputStream out, String method, String path, Map<String, String> params, JSONObject body,
+                       String token, String client) throws Exception {
         if (body == null) body = new JSONObject();
+        boolean admin = !store.pinSet() || store.validToken(token);
+        if (ADMIN_ONLY.contains(path) && !admin) {
+            sendError(out, 403, "Admin only — log in with the admin PIN (⚙ tab)");
+            return;
+        }
         switch (path) {
+            case "/api/whoami":
+                sendJson(out, new JSONObject().put("admin", admin).put("pinSet", store.pinSet()));
+                return;
+            case "/api/login": {
+                long now = System.currentTimeMillis();
+                if (now < lockedUntil) {
+                    sendError(out, 429, "Too many wrong PINs — wait " + ((lockedUntil - now) / 1000 + 1) + " seconds");
+                    return;
+                }
+                if (store.checkPin(body.optString("pin"))) {
+                    failedLogins = 0;
+                    sendJson(out, new JSONObject().put("ok", true).put("token", store.newAdminToken()));
+                } else {
+                    if (++failedLogins >= 5) { lockedUntil = now + 60000; failedLogins = 0; }
+                    sendError(out, 401, "Wrong PIN");
+                }
+                return;
+            }
+            case "/api/logout":
+                store.removeToken(token);
+                sendJson(out, new JSONObject().put("ok", true));
+                return;
+            case "/api/pin": {
+                String pin = body.optString("pin").trim();
+                if (!pin.isEmpty() && !pin.matches("\\d{4}")) { sendError(out, 400, "The PIN must be 4 digits"); return; }
+                store.setPin(pin);
+                JSONObject o = new JSONObject().put("ok", true).put("pinSet", !pin.isEmpty());
+                if (!pin.isEmpty()) o.put("token", store.newAdminToken());
+                sendJson(out, o);
+                return;
+            }
             case "/":
             case "/index.html":
                 sendAsset(out, "web/index.html", "text/html; charset=utf-8");
@@ -155,6 +203,8 @@ public class KaraokeServer {
                 o.put("now", queue.currentJson() == null ? JSONObject.NULL : queue.currentJson());
                 o.put("queue", queue.queueJson());
                 o.put("player", controller.playerState());
+                o.put("admin", admin);
+                o.put("pinSet", store.pinSet());
                 o.put("library", library.all().size());
                 o.put("scanning", library.isScanning());
                 o.put("libraryInfo", library.info());
@@ -284,11 +334,18 @@ public class KaraokeServer {
                     song = library.get(body.optString("id"));
                     if (song == null) { sendError(out, 404, "song not found — try Rescan"); return; }
                 }
-                queue.add(song, singer);
+                queue.add(song, singer, client);
                 sendJson(out, new JSONObject().put("ok", true).put("position", queue.size()));
                 return;
             }
             case "/api/remove":
+                if (!admin) {
+                    QueueManager.Entry e = queue.find(body.optLong("key"));
+                    if (e == null || client.isEmpty() || !e.owner.equals(client)) {
+                        sendError(out, 403, "Only the admin can remove other people's songs");
+                        return;
+                    }
+                }
                 queue.remove(body.optLong("key"));
                 sendJson(out, new JSONObject().put("ok", true));
                 return;
@@ -301,6 +358,13 @@ public class KaraokeServer {
                 sendJson(out, new JSONObject().put("ok", true));
                 return;
             case "/api/skip":
+                if (!admin) {
+                    QueueManager.Entry cur = queue.current();
+                    if (cur == null || client.isEmpty() || !cur.owner.equals(client)) {
+                        sendError(out, 403, "Only the admin (or the singer who added it) can skip this song");
+                        return;
+                    }
+                }
                 controller.skip();
                 sendJson(out, new JSONObject().put("ok", true));
                 return;

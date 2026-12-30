@@ -95,6 +95,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private LinearLayout splash;
     private TextView splashUrl, splashStatus, splashQueue;
     private ImageView qrImage;
+    private GradientDrawable splashBg;
     private TextView introText;
     private TextView banner;
     private TextView toast;
@@ -155,6 +156,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     protected void onResume() {
         super.onResume();
         refreshSplash();
+        if (bgShowing && bgExo != null && !paused) bgExo.play();
         if (mode == Mode.EXTERNAL && leftForExternal) {
             leftForExternal = false;
             final int token = externalToken;
@@ -165,6 +167,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     @Override
     protected void onStop() {
         super.onStop();
+        if (bgExo != null) bgExo.pause();
         if (mode == Mode.EXTERNAL) leftForExternal = true;
         if (!paused && (mode == Mode.CDG || mode == Mode.MIDI || mode == Mode.VIDEO || mode == Mode.YOUTUBE || mode == Mode.YTNATIVE)) {
             togglePauseNow();
@@ -176,6 +179,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         try { unregisterReceiver(usbReceiver); } catch (Exception ignored) { }
         stopPlayback();
         if (exo != null) exo.release();
+        releaseBackground();
         server.stop();
         worker.shutdownNow();
         super.onDestroy();
@@ -282,7 +286,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         splash.setOrientation(LinearLayout.HORIZONTAL);
         splash.setGravity(Gravity.CENTER_VERTICAL);
         splash.setPadding(dp(48), dp(32), dp(48), dp(32));
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+        GradientDrawable bg = splashBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{Color.rgb(40, 10, 90), Color.rgb(120, 20, 90)});
         splash.setBackground(bg);
 
@@ -380,6 +384,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         mode = Mode.IDLE;
         hideAllLayers();
         splash.setVisibility(View.VISIBLE);
+        updateBackground();
         banner.setVisibility(View.GONE);
         refreshSplash();
     }
@@ -449,6 +454,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         String who = e.singer.isEmpty() ? "" : "🎤  " + e.singer + "\n\n";
         introText.setText(who + e.song.title + "\n\n(" + e.song.typeLabel() + ")");
         introText.setVisibility(View.VISIBLE);
+        updateBackground();
         ui.postDelayed(() -> {
             if (token == playToken) play(e, token);
         }, INTRO_MS);
@@ -579,7 +585,6 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private ExoPlayer exo() {
         if (exo == null) {
             exo = new ExoPlayer.Builder(this).build();
-            exo.setVideoSurfaceView(videoSurface);
             exo.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
@@ -595,7 +600,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
                 @Override
                 public void onVideoSizeChanged(VideoSize size) {
-                    fitSurface(size.width, size.height, exoUse == ExoUse.BACKGROUND);
+                    if (!bgShowing) fitSurface(size.width, size.height, false);
                 }
             });
         }
@@ -627,7 +632,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
     private void stopExo() {
         if (exo != null) {
-            try { exo.stop(); exo.clearMediaItems(); } catch (Exception ignored) { }
+            try { exo.stop(); exo.clearMediaItems(); exo.clearVideoSurfaceView(videoSurface); } catch (Exception ignored) { }
         }
         exoUse = ExoUse.NONE;
     }
@@ -636,25 +641,122 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         return (mode == Mode.VIDEO || mode == Mode.YTNATIVE) && exoUse == ExoUse.SONG && exo != null;
     }
 
-    /** Starts looping, muted background videos (for CDG and MIDI songs). Returns false if none. */
-    private boolean startBackground() {
-        if (!store.backgroundOn()) return false;
-        List<File> vids = Library.backgroundVideos(store.get("bgFolder"));
-        if (vids.isEmpty()) return false;
-        ExoPlayer p = exo();
+    // ---- background videos: their own player, so they keep running between songs ----
+
+    private ExoPlayer bgExo;
+    private String bgLoadedFolder = null;
+    private boolean bgHasVideos = false;
+    private boolean bgShowing = false;
+    private int bgErrors = 0;
+    private String bgFailedFolder = null;
+
+    private ExoPlayer bgPlayer() {
+        if (bgExo == null) {
+            bgExo = new ExoPlayer.Builder(this).build();
+            bgExo.setVolume(0f);
+            bgExo.setRepeatMode(Player.REPEAT_MODE_ALL);
+            bgExo.setShuffleModeEnabled(true);
+            bgExo.addListener(new Player.Listener() {
+                @Override
+                public void onVideoSizeChanged(VideoSize size) {
+                    if (bgShowing) fitSurface(size.width, size.height, true);
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    // A video that can't be played: move on to another one.
+                    if (++bgErrors > 10 || bgExo.getMediaItemCount() < 2) {
+                        bgFailedFolder = store.get("bgFolder"); // stop retrying until the folder changes
+                        releaseBackground();
+                        updateBackground();
+                        return;
+                    }
+                    bgExo.seekToNextMediaItem();
+                    bgExo.prepare();
+                    if (bgShowing) bgExo.play();
+                }
+
+                @Override
+                public void onMediaItemTransition(MediaItem item, int reason) {
+                    bgErrors = 0;
+                }
+            });
+        }
+        return bgExo;
+    }
+
+    private void releaseBackground() {
+        if (bgExo != null) {
+            try { bgExo.clearVideoSurfaceView(videoSurface); bgExo.release(); } catch (Exception ignored) { }
+        }
+        bgExo = null;
+        bgLoadedFolder = null;
+        bgHasVideos = false;
+        bgShowing = false;
+    }
+
+    /** Loads the background playlist if the folder changed. */
+    private void loadBackgroundIfNeeded() {
+        String folder = store.get("bgFolder");
+        if (folder.equals(bgLoadedFolder)) return;
+        bgLoadedFolder = folder;
+        if (folder.equals(bgFailedFolder)) { bgHasVideos = false; return; }
+        List<File> vids = Library.backgroundVideos(folder);
+        bgHasVideos = !vids.isEmpty();
+        if (!bgHasVideos) return;
+        ExoPlayer p = bgPlayer();
         List<MediaItem> items = new java.util.ArrayList<>();
         for (File f : vids) items.add(MediaItem.fromUri(Uri.fromFile(f)));
-        exoUse = ExoUse.BACKGROUND;
-        p.setRepeatMode(Player.REPEAT_MODE_ALL);
-        p.setVolume(0f);
-        p.setPlaybackParameters(PlaybackParameters.DEFAULT);
         p.setMediaItems(items);
         p.prepare();
-        p.play();
-        return true;
+    }
+
+    /** Shows the background video whenever no video song is on screen (idle, intro, CDG and MIDI songs). */
+    private void updateBackground() {
+        boolean videoSongOnScreen = mode == Mode.VIDEO || mode == Mode.YTNATIVE || mode == Mode.YOUTUBE;
+        if (!store.backgroundOn()) {
+            releaseBackground();
+        } else {
+            loadBackgroundIfNeeded();
+        }
+        boolean show = store.backgroundOn() && bgHasVideos && !videoSongOnScreen;
+        if (show && !bgShowing) {
+            if (exo != null) exo.clearVideoSurfaceView(videoSurface);
+            ExoPlayer p = bgPlayer();
+            p.setVideoSurfaceView(videoSurface);
+            VideoSize vs = p.getVideoSize();
+            fitSurface(vs.width, vs.height, true);
+            p.play();
+        } else if (!show && bgShowing && bgExo != null) {
+            bgExo.pause();
+            bgExo.clearVideoSurfaceView(videoSurface);
+        }
+        if (show && bgExo != null && !bgExo.isPlaying() && !paused) bgExo.play();
+        bgShowing = show;
+        // Let the video show through the idle and "get ready" screens.
+        if (splashBg != null) splashBg.setAlpha(show ? 150 : 255);
+        introText.setBackgroundColor(show ? Color.argb(150, 30, 10, 60) : Color.rgb(30, 10, 60));
+    }
+
+    /** For CDG/MIDI songs: is the background video showing? */
+    private boolean startBackground() {
+        updateBackground();
+        return bgShowing;
+    }
+
+    /** Hands the screen to a video song. */
+    private void giveSurfaceToSong() {
+        if (bgExo != null && bgShowing) {
+            bgExo.pause();
+            bgExo.clearVideoSurfaceView(videoSurface);
+        }
+        bgShowing = false;
+        exo().setVideoSurfaceView(videoSurface);
     }
 
     private void playVideo(Song s, int token) {
+        mode = Mode.VIDEO;
+        giveSurfaceToSong();
         ExoPlayer p = exo();
         exoUse = ExoUse.SONG;
         exoToken = token;
@@ -703,6 +805,8 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
                 src = new HlsMediaSource.Factory(new DefaultHttpDataSource.Factory().setUserAgent(YouTube.UA))
                         .createMediaSource(MediaItem.fromUri(r.hlsUrl));
             }
+            mode = Mode.YTNATIVE;
+            giveSurfaceToSong();
             ExoPlayer p = exo();
             exoUse = ExoUse.SONG;
             exoToken = token;
@@ -741,6 +845,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         hideAllLayers();
         webView.setVisibility(View.VISIBLE);
         mode = Mode.YOUTUBE;
+        updateBackground();
         ytToken = token;
         ytSong = s;
         String html = readAsset("web/ytplayer.html").replace("__VIDEO_ID__", s.id);
@@ -875,7 +980,6 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             case MIDI:
                 if (player == null) return;
                 if (paused) player.start(); else player.pause();
-                if (exo != null && exoUse == ExoUse.BACKGROUND) exo.setPlayWhenReady(paused);
                 paused = !paused;
                 break;
             case VIDEO:
@@ -992,6 +1096,10 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         ui.post(() -> {
             serverUrl = "";
             refreshSplash();
+            bgLoadedFolder = null; // reload background videos if the folder changed
+            bgFailedFolder = null;
+            if (bgShowing && bgExo != null) { bgExo.pause(); bgExo.clearVideoSurfaceView(videoSurface); bgShowing = false; }
+            updateBackground();
         });
     }
 

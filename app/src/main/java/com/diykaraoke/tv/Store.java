@@ -63,6 +63,40 @@ public class Store {
         setSongFolders(f);
     }
 
+    // ---------------------------------------------------------------- admin PIN
+
+    public boolean pinSet() { return get("adminPin").length() == 4; }
+
+    public boolean checkPin(String pin) { return pinSet() && get("adminPin").equals(pin == null ? "" : pin.trim()); }
+
+    /** Sets a new 4-digit PIN (empty = no PIN). Logs out every phone. */
+    public synchronized void setPin(String pin) {
+        prefs.edit().putString("adminPin", pin == null ? "" : pin.trim()).putString("adminTokens", "").apply();
+    }
+
+    public synchronized String newAdminToken() {
+        String t = java.util.UUID.randomUUID().toString();
+        String all = get("adminTokens");
+        prefs.edit().putString("adminTokens", all.isEmpty() ? t : all + "\n" + t).apply();
+        return t;
+    }
+
+    public synchronized boolean validToken(String t) {
+        if (t == null || t.trim().isEmpty()) return false;
+        for (String x : get("adminTokens").split("\n")) if (x.equals(t.trim())) return true;
+        return false;
+    }
+
+    public synchronized void removeToken(String t) {
+        StringBuilder sb = new StringBuilder();
+        for (String x : get("adminTokens").split("\n")) {
+            if (x.isEmpty() || x.equals(t)) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(x);
+        }
+        prefs.edit().putString("adminTokens", sb.toString()).apply();
+    }
+
     /** Background videos are on when a folder is chosen, unless switched off. */
     public boolean backgroundOn() {
         return !get("bgFolder").isEmpty() && !get("bgEnabled").equals("0");

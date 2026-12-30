@@ -102,9 +102,10 @@ public class TvBrowser extends LinearLayout {
         menuButton("★  Favorites", () -> go(this::showFavorites));
         menuButton("🕘  Played history", () -> go(this::showHistory));
         menuButton("▶  YouTube search", () -> go(this::showYouTube));
-        menuButton("📁  Song folders", () -> go(this::showFolders));
-        menuButton("🎞  Background videos", () -> go(this::showBackground));
-        menuButton("📱  Phone address", () -> go(this::showAddress));
+        menuButton("📁  Song folders 🔒", () -> requireAdmin(() -> go(this::showFolders)));
+        menuButton("🎞  Background videos 🔒", () -> requireAdmin(() -> go(this::showBackground)));
+        menuButton("📱  Phone address 🔒", () -> requireAdmin(() -> go(this::showAddress)));
+        menuButton("🔑  Admin PIN 🔒", () -> requireAdmin(() -> go(this::showPin)));
         menuButton("✕  Close", host::closeBrowser);
 
         LinearLayout right = new LinearLayout(c);
@@ -297,7 +298,7 @@ public class TvBrowser extends LinearLayout {
         if (h.length() > 0) {
             Row clear = new Row();
             clear.title = "🗑  Clear history";
-            clear.action = () -> confirm("Clear the played history?", () -> { store.clearHistory(); showHistory(); });
+            clear.action = () -> requireAdmin(() -> confirm("Clear the played history?", () -> { store.clearHistory(); showHistory(); }));
             rows.add(clear);
         }
         hint.setText(h.length() == 0 ? "Nothing played yet" : h.length() + " songs played");
@@ -426,6 +427,58 @@ public class TvBrowser extends LinearLayout {
     }
 
     private String browseTarget = "songs";
+    private long unlockedUntil = 0;
+
+    /** Runs the action only after the admin PIN is entered (if a PIN is set). Stays unlocked 10 minutes. */
+    private void requireAdmin(Runnable action) {
+        if (!store.pinSet() || System.currentTimeMillis() < unlockedUntil) {
+            action.run();
+            return;
+        }
+        EditText in = new EditText(getContext());
+        in.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        in.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+        in.setHint("4-digit PIN");
+        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("🔒 Admin PIN")
+                .setMessage("This setting is for the admin only.\n\nForgot the PIN? Shield Settings → Apps → DIY Karaoke → Clear data "
+                        + "(this also clears favorites and settings).")
+                .setView(in)
+                .setPositiveButton("OK", (d, w) -> {
+                    if (store.checkPin(in.getText().toString())) {
+                        unlockedUntil = System.currentTimeMillis() + 10 * 60 * 1000;
+                        action.run();
+                    } else {
+                        hint.setText("Wrong PIN");
+                        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setMessage("Wrong PIN").setPositiveButton("OK", null).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+        in.requestFocus();
+    }
+
+    private void showPin() {
+        view = "pin";
+        setSearch(true, "Type a new 4-digit PIN, then press OK / Done");
+        search.setText("");
+        search.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        header.setText("🔑 Admin PIN");
+        hint.setText(store.pinSet()
+                ? "A PIN is set. Phones are guests until they log in with it (⚙ tab). Type a new PIN to change it."
+                : "No PIN yet — anyone can change settings. Set a 4-digit PIN to protect song folders, background videos and the phone address.");
+        List<Row> rows = new ArrayList<>();
+        if (store.pinSet()) {
+            Row r = new Row();
+            r.title = "🗑  Remove PIN";
+            r.sub = "Anyone will be able to change settings";
+            r.action = () -> confirm("Remove the admin PIN?", () -> { store.setPin(""); showPin(); });
+            rows.add(r);
+        }
+        setRows(rows);
+        search.post(search::requestFocus);
+    }
 
     private void showBackground() {
         view = "background";
@@ -475,6 +528,15 @@ public class TvBrowser extends LinearLayout {
 
     private void onSearchSubmit() {
         String q = search.getText().toString();
+        if (view.equals("pin")) {
+            if (!q.trim().matches("\\d{4}")) { hint.setText("The PIN must be exactly 4 digits."); return; }
+            store.setPin(q.trim());
+            unlockedUntil = System.currentTimeMillis() + 10 * 60 * 1000;
+            search.setText("");
+            showPin();
+            hint.setText("PIN saved. All phones are now guests until they log in with the PIN.");
+            return;
+        }
         if (view.equals("youtube")) runYouTubeSearch(q);
         else if (view.equals("address")) {
             store.put("qrAddress", q);
@@ -573,6 +635,7 @@ public class TvBrowser extends LinearLayout {
     }
 
     private void setSearch(boolean visible, String hintText) {
+        if (!view.equals("pin")) search.setInputType(InputType.TYPE_CLASS_TEXT);
         search.setVisibility(visible ? VISIBLE : GONE);
         search.setHint(hintText);
     }

@@ -51,7 +51,7 @@
 </head>
 <body>
 <header>
-  <div id="who">Singer: <b id="whoName">?</b> ✎</div>
+  <div id="who">Singer: <b id="whoName">?</b> ✎ · <span id="role">Guest</span></div>
   <h1>🎤 DIY <span>Karaoke</span></h1>
   <nav>
     <button data-tab="queue" class="on">Queue</button>
@@ -69,7 +69,7 @@
       <div class="ctrl">
         <button onclick="api('pause')">⏯ Pause</button>
         <button onclick="api('restart')">⏮ Restart</button>
-        <button onclick="confirmSkip()">⏭ Skip</button>
+        <button id="skipBtn" onclick="confirmSkip()">⏭ Skip</button>
         <button onclick="api('key',{delta:-1})">♭ Key −</button>
         <div class="muted" style="text-align:center;padding-top:10px" id="keyLbl">Key 0</div>
         <button onclick="api('key',{delta:1})">♯ Key +</button>
@@ -105,6 +105,21 @@
       <b>Your singer name</b>
       <p class="muted">Shown on the TV when it's your turn.</p>
       <div class="search"><input type="text" id="nameIn" placeholder="Your name"><button class="btn acc" onclick="saveName()">Save</button></div>
+    </div>
+    <div class="set" id="loginBox" style="display:none">
+      <b>🔒 Admin login</b>
+      <p class="muted">Song folders, background videos and other settings are for the admin only. Enter the 4-digit admin PIN.</p>
+      <div class="search"><input type="tel" id="pinIn" inputmode="numeric" maxlength="4" placeholder="PIN"><button class="btn acc" onclick="login()">Log in</button></div>
+    </div>
+    <div id="adminArea">
+    <div class="set">
+      <b>🔑 Admin PIN</b>
+      <p class="muted" id="pinNote"></p>
+      <div class="search"><input type="tel" id="newPin" inputmode="numeric" maxlength="4" placeholder="New 4-digit PIN"><button class="btn acc" onclick="setPin()">Save PIN</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" id="removePinBtn" onclick="removePin()">Remove PIN</button>
+        <button class="btn" id="logoutBtn" onclick="logout()">Log out of admin</button>
+      </div>
     </div>
     <div class="set">
       <b>Song library</b>
@@ -150,6 +165,8 @@
       <b>Queue</b>
       <p class="muted">Remove every song waiting in the queue.</p>
       <button class="btn red" onclick="if(confirm('Clear the whole queue?')) api('clear')">Clear queue</button>
+      <button class="btn" onclick="if(confirm('Clear the played history?')) api('history/clear')">Clear history</button>
+    </div>
     </div>
   </section>
 </main>
@@ -159,6 +176,11 @@
   const $ = id => document.getElementById(id);
   const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let singer = localStorage.getItem('singer') || '';
+  let clientId = localStorage.getItem('clientId');
+  if (!clientId) { clientId = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('clientId', clientId); }
+  let adminToken = localStorage.getItem('adminToken') || '';
+  let isAdmin = false, pinSet = false;
+  const hdrs = () => ({ 'X-Client-Id': clientId, 'X-Admin-Token': adminToken });
 
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.style.display = 'block';
@@ -166,7 +188,7 @@
   }
 
   async function api(path, body) {
-    const opt = body === undefined ? { method: 'POST', body: '{}' } : { method: 'POST', body: JSON.stringify(body) };
+    const opt = { method: 'POST', headers: hdrs(), body: body === undefined ? '{}' : JSON.stringify(body) };
     const r = await fetch('/api/' + path, opt);
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.ok === false) { toast(j.error || 'Something went wrong'); }
@@ -175,7 +197,7 @@
   }
 
   async function getJson(url) {
-    const r = await fetch(url);
+    const r = await fetch(url, { headers: hdrs() });
     return r.json();
   }
 
@@ -205,6 +227,35 @@
 
   function confirmSkip() { if (confirm('Skip the current song?')) api('skip'); }
 
+  // ---------- admin / guest
+  function showRole() {
+    $('role').textContent = isAdmin ? (pinSet ? '🔓 Admin' : 'Admin (no PIN)') : 'Guest';
+    $('loginBox').style.display = isAdmin ? 'none' : '';
+    $('adminArea').style.display = isAdmin ? '' : 'none';
+    $('pinNote').textContent = pinSet ? 'A PIN is set. Guests need it to change settings. Enter a new one to change it.'
+      : 'No PIN yet — anyone can change settings. Set a 4-digit PIN to make everyone else a guest.';
+    $('removePinBtn').style.display = pinSet ? '' : 'none';
+    $('logoutBtn').style.display = pinSet ? '' : 'none';
+  }
+  async function login() {
+    const r = await api('login', { pin: $('pinIn').value });
+    if (r.ok) { adminToken = r.token; localStorage.setItem('adminToken', adminToken); $('pinIn').value = ''; toast('Logged in as admin'); loadSettings(); }
+  }
+  async function logout() {
+    await api('logout'); adminToken = ''; localStorage.removeItem('adminToken'); isAdmin = false; showRole(); toast('You are now a guest');
+  }
+  async function setPin() {
+    const p = $('newPin').value.trim();
+    if (!/^\d{4}$/.test(p)) { toast('The PIN must be 4 digits'); return; }
+    const r = await api('pin', { pin: p });
+    if (r.ok) { adminToken = r.token; localStorage.setItem('adminToken', adminToken); $('newPin').value = ''; toast('PIN saved — other phones are now guests'); loadSettings(); }
+  }
+  async function removePin() {
+    if (!confirm('Remove the PIN? Then anyone can change the settings.')) return;
+    const r = await api('pin', { pin: '' });
+    if (r.ok) { toast('PIN removed'); loadSettings(); }
+  }
+
   // ---------- queue
   async function refresh() {
     try {
@@ -214,14 +265,19 @@
       $('keyLbl').textContent = 'Key ' + (s.player.key > 0 ? '+' : '') + s.player.key;
       $('libStatus').textContent = s.scanning ? 'Scanning…' : s.libraryInfo;
       $('libInfo').textContent = s.library + ' songs in library';
+      if (isAdmin !== s.admin || pinSet !== s.pinSet) {
+        isAdmin = s.admin; pinSet = s.pinSet; showRole();
+        if (!isAdmin && adminToken) { adminToken = ''; localStorage.removeItem('adminToken'); }
+      }
+      $('skipBtn').style.visibility = (isAdmin || (s.now && s.now.owner === clientId)) ? '' : 'hidden';
       const q = s.queue;
       $('queueList').innerHTML = q.length ? q.map((e, i) => `
         <div class="item">
           <div class="info"><div class="t">${i + 1}. ${esc(e.title)}</div>
-            <div class="muted"><span class="tag">${esc(e.type)}</span>${e.singer ? '🎤 ' + esc(e.singer) : ''}</div></div>
-          <button onclick="api('move',{key:${e.key},dir:-1})">▲</button>
-          <button onclick="api('move',{key:${e.key},dir:1})">▼</button>
-          <button onclick="api('remove',{key:${e.key}})">✕</button>
+            <div class="muted"><span class="tag">${esc(e.type)}</span>${e.singer ? '🎤 ' + esc(e.singer) : ''}${e.owner === clientId ? ' · (you)' : ''}</div></div>
+          ${isAdmin ? `<button onclick="api('move',{key:${e.key},dir:-1})">▲</button>
+          <button onclick="api('move',{key:${e.key},dir:1})">▼</button>` : ''}
+          ${isAdmin || e.owner === clientId ? `<button onclick="api('remove',{key:${e.key}})">✕</button>` : ''}
         </div>`).join('') : '<div class="empty">Queue is empty.<br>Add songs from <b>My Songs</b> or <b>YouTube</b>.</div>';
     } catch (e) { /* TV app may be restarting */ }
   }
@@ -295,6 +351,9 @@
 
   // ---------- settings
   async function loadSettings() {
+    const w = await getJson('/api/whoami');
+    isAdmin = w.admin; pinSet = w.pinSet; showRole();
+    if (!isAdmin) return;
     const j = await getJson('/api/settings');
     $('keyState').textContent = j.hasKey ? '(A key is saved.)' : '';
     $('drives').textContent = j.drives || '(not scanned yet)';
@@ -356,6 +415,7 @@
   }
 
   showName();
+  showRole();
   if (!singer) setTimeout(askName, 300);
   refresh();
   setInterval(refresh, 2500);

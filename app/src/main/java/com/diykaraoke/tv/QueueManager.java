@@ -14,12 +14,16 @@ public class QueueManager {
         public final long key;
         public final Song song;
         public final String singer;
-        Entry(long key, Song song, String singer) { this.key = key; this.song = song; this.singer = singer; }
+        public final String owner; // phone id of whoever added it ("tv" for the remote)
+        Entry(long key, Song song, String singer, String owner) {
+            this.key = key; this.song = song; this.singer = singer; this.owner = owner == null ? "" : owner;
+        }
 
         JSONObject toJson() throws JSONException {
             JSONObject o = song.toJson();
             o.put("key", key);
             o.put("singer", singer);
+            o.put("owner", owner);
             return o;
         }
     }
@@ -33,10 +37,12 @@ public class QueueManager {
 
     public void setListener(Listener l) { listener = l; }
 
-    public Entry add(Song song, String singer) {
+    public Entry add(Song song, String singer) { return add(song, singer, "tv"); }
+
+    public Entry add(Song song, String singer, String owner) {
         Entry e;
         synchronized (this) {
-            e = new Entry(nextKey++, song, singer == null ? "" : singer);
+            e = new Entry(nextKey++, song, singer == null ? "" : singer, owner);
             queue.add(e);
         }
         notifyListener();
@@ -101,6 +107,11 @@ public class QueueManager {
 
     public synchronized JSONObject currentJson() throws JSONException {
         return nowPlaying == null ? null : nowPlaying.toJson();
+    }
+
+    public synchronized Entry find(long key) {
+        for (Entry e : queue) if (e.key == key) return e;
+        return null;
     }
 
     public synchronized List<Entry> snapshot() { return new ArrayList<>(queue); }
