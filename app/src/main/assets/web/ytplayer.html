@@ -2,6 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html, body { margin: 0; background: #000; height: 100%; overflow: hidden; }
@@ -25,7 +26,7 @@
   function onYouTubeIframeAPIReady() {
     player = new YT.Player('p', {
       width: '100%', height: '100%', videoId: vid,
-      playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, origin: location.origin },
+      playerVars: { autoplay: 1, controls: 0, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, origin: 'https://com.diykaraoke.tv', widget_referrer: 'https://com.diykaraoke.tv' },
       events: {
         onReady: function (e) { ready = true; e.target.playVideo(); },
         onStateChange: function (e) {

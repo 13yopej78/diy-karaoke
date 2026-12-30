@@ -73,7 +73,12 @@
         <button onclick="api('key',{delta:-1})">♭ Key −</button>
         <div class="muted" style="text-align:center;padding-top:10px" id="keyLbl">Key 0</div>
         <button onclick="api('key',{delta:1})">♯ Key +</button>
+        <button onclick="api('tempo',{delta:-5})">⏪ Slower</button>
+        <div class="muted" style="text-align:center;padding-top:10px" id="tempoLbl">Tempo 100%</div>
+        <button onclick="api('tempo',{delta:5})">⏩ Faster</button>
       </div>
+      <button class="btn" id="vocalBtn" style="width:100%;margin-top:8px" onclick="api('vocal')">🎤 Remove voice</button>
+      <div class="muted" id="ytErr" style="margin-top:8px;display:none"></div>
     </div>
     <div id="queueList"></div>
   </section>
@@ -263,6 +268,11 @@
       $('nowTitle').textContent = s.now ? s.now.title : (s.player.mode === 'IDLE' ? 'Nothing playing' : '—');
       $('nowSinger').textContent = s.now ? ((s.now.singer ? '🎤 ' + s.now.singer + ' · ' : '') + s.now.type + (s.player.paused ? ' · paused' : '')) : '';
       $('keyLbl').textContent = 'Key ' + (s.player.key > 0 ? '+' : '') + s.player.key;
+      $('tempoLbl').textContent = 'Tempo ' + s.player.tempo + '%';
+      $('vocalBtn').textContent = s.player.vocal ? '🎤 Voice removed — tap to restore' : '🎤 Remove voice (karaoke mode)';
+      $('vocalBtn').classList.toggle('acc', !!s.player.vocal);
+      $('ytErr').style.display = s.player.ytError ? '' : 'none';
+      $('ytErr').textContent = s.player.ytError ? 'Last YouTube problem: ' + s.player.ytError : '';
       $('libStatus').textContent = s.scanning ? 'Scanning…' : s.libraryInfo;
       $('libInfo').textContent = s.library + ' songs in library';
       if (isAdmin !== s.admin || pinSet !== s.pinSet) {

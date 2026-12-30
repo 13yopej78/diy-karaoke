@@ -33,6 +33,8 @@ public class KaraokeServer {
         void togglePause();
         void restart();
         void changeKey(int semitonesDelta);
+        void changeTempo(int deltaPercent);
+        void toggleVocal();
         JSONObject playerState();
         void settingsChanged();
     }
@@ -378,6 +380,14 @@ public class KaraokeServer {
                 return;
             case "/api/key":
                 controller.changeKey(body.optInt("delta"));
+                sendJson(out, new JSONObject().put("ok", true));
+                return;
+            case "/api/tempo":
+                controller.changeTempo(body.optInt("delta"));
+                sendJson(out, new JSONObject().put("ok", true));
+                return;
+            case "/api/vocal":
+                controller.toggleVocal();
                 sendJson(out, new JSONObject().put("ok", true));
                 return;
             case "/api/rescan":

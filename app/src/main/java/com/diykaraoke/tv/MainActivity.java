@@ -43,6 +43,10 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MergingMediaSource;
@@ -368,7 +372,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             perm = "  ⚠ Storage permission not granted — USB songs can't be read.";
         }
         splashStatus.setText((library.isScanning() ? "Scanning drives…" : library.info()) + perm
-                + "\nRemote: OK or ↓ = pick songs on TV · ↑ = rescan\nWhile singing: OK = pause · ↓ = pick songs · → twice = skip · ↑ = now/next");
+                + "\nRemote: OK or ↓ = pick songs on TV · ↑ = rescan\nWhile singing: OK = pause · ← = key/tempo/voice · ↓ = pick songs · → twice = skip · ↑ = now/next");
         if (library.isScanning()) ui.postDelayed(this::refreshSplash, 1500);
     }
 
@@ -405,7 +409,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         toast.setVisibility(View.VISIBLE);
         toast.bringToFront();
         ui.removeCallbacks(hideToast);
-        ui.postDelayed(hideToast, 4000);
+        ui.postDelayed(hideToast, text.length() > 80 ? 10000 : 4000);
     }
 
     private String nowAndNextText() {
@@ -449,6 +453,8 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         final int token = ++playToken;
         mode = Mode.INTRO;
         semitones = 0;
+        tempo = 1f;
+        vocalRemover.setEnabled(false);
         paused = false;
         hideAllLayers();
         String who = e.singer.isEmpty() ? "" : "🎤  " + e.singer + "\n\n";
@@ -518,17 +524,20 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private void startCdg(String audioPath, CdgDecoder decoder, int token) {
         if (token != playToken) return;
         try {
-            MediaPlayer mp = new MediaPlayer();
-            mp.setDataSource(audioPath);
-            mp.setOnCompletionListener(m -> songFinished(token));
-            mp.setOnErrorListener((m, what, extra) -> { failAndSkip(token, "Audio error (" + what + ")"); return true; });
-            mp.prepare();
-            player = mp;
+            // CDG audio goes through ExoPlayer so key, tempo and voice removal all work.
+            mode = Mode.CDG;
+            ExoPlayer p = exo();
+            exoUse = ExoUse.SONG;
+            exoToken = token;
+            p.setRepeatMode(Player.REPEAT_MODE_OFF);
+            p.setVolume(1f);
+            p.setMediaItem(MediaItem.fromUri(Uri.fromFile(new File(audioPath))));
+            applySongParams();
+            p.prepare();
+            p.play();
             hideAllLayers();
             cdgView.setTransparent(startBackground());
             cdgView.setVisibility(View.VISIBLE);
-            mode = Mode.CDG;
-            mp.start();
             cdgView.start(decoder, this::audioPosition);
             showBanner(nowAndNextText(), 8000);
         } catch (Exception ex) {
@@ -578,13 +587,24 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     // ---------------------------------------------------------------- video player (local videos, YouTube, backgrounds)
 
     private enum ExoUse { NONE, SONG, BACKGROUND }
+    private final VocalRemover vocalRemover = new VocalRemover();
+    private float tempo = 1f;
     private ExoPlayer exo;
     private ExoUse exoUse = ExoUse.NONE;
     private int exoToken = -1;
 
     private ExoPlayer exo() {
         if (exo == null) {
-            exo = new ExoPlayer.Builder(this).build();
+            DefaultRenderersFactory rf = new DefaultRenderersFactory(this) {
+                @Override
+                protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput,
+                                                   boolean enableAudioTrackPlaybackParams) {
+                    return new DefaultAudioSink.Builder(context)
+                            .setAudioProcessors(new AudioProcessor[]{vocalRemover})
+                            .build();
+                }
+            };
+            exo = new ExoPlayer.Builder(this, rf).build();
             exo.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
@@ -624,7 +644,10 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         }
         if (exoUse != ExoUse.SONG || exoToken != playToken) return;
         if (mode == Mode.YTNATIVE && ytSong != null) {
-            playYouTubeEmbed(ytSong, playToken);
+            lastYtError = ytAttemptName + ": " + error.getErrorCodeName()
+                    + (error.getCause() != null ? " (" + error.getCause().getMessage() + ")" : "");
+            stopExo();
+            nextYtAttempt(playToken);
         } else {
             failAndSkip(playToken, "Can't play this video (" + error.getErrorCodeName() + ")");
         }
@@ -638,7 +661,7 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     }
 
     private boolean exoSong() {
-        return (mode == Mode.VIDEO || mode == Mode.YTNATIVE) && exoUse == ExoUse.SONG && exo != null;
+        return (mode == Mode.VIDEO || mode == Mode.YTNATIVE || mode == Mode.CDG) && exoUse == ExoUse.SONG && exo != null;
     }
 
     // ---- background videos: their own player, so they keep running between songs ----
@@ -762,8 +785,8 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         exoToken = token;
         p.setRepeatMode(Player.REPEAT_MODE_OFF);
         p.setVolume(1f);
-        p.setPlaybackParameters(PlaybackParameters.DEFAULT);
         p.setMediaItem(MediaItem.fromUri(Uri.fromFile(new File(s.path))));
+        applySongParams();
         p.prepare();
         p.play();
         hideAllLayers();
@@ -774,6 +797,11 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     private Song ytSong;
 
     /** YouTube: play the video stream directly in the app; the YouTube web player is the backup. */
+    private volatile String lastYtError = "";
+    private final List<Runnable> ytAttempts = new java.util.ArrayList<>();
+    private int ytAttempt = 0;
+    private String ytAttemptName = "";
+
     private void playYouTube(Song s, int token) {
         ytSong = s;
         mode = Mode.LOADING;
@@ -785,26 +813,60 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
                 YtStreams.Result r = YtStreams.resolve(s.id);
                 ui.post(() -> startYtNative(s, r, token));
             } catch (Throwable ex) {
+                lastYtError = "Couldn't read the video from YouTube: " + ex;
                 ui.post(() -> { if (token == playToken) playYouTubeEmbed(s, token); });
             }
         });
     }
 
+    /** Tries several ways to play the streams; if all fail, the YouTube web player is used. */
     private void startYtNative(Song s, YtStreams.Result r, int token) {
         if (token != playToken) return;
+        ytAttempts.clear();
+        ytAttempt = 0;
+        DataSource.Factory chunked = ChunkedHttpDataSource::new;
+        if (r.videoUrl != null && r.audioUrl != null) {
+            ytAttempts.add(() -> startYtSource("HD (pieces)", merged(chunked, r), r, token));
+            ytAttempts.add(() -> startYtSource("HD (direct)", merged(plain(r.videoUrl), r), r, token));
+        }
+        if (r.muxedUrl != null) {
+            ytAttempts.add(() -> startYtSource("SD (pieces)",
+                    new ProgressiveMediaSource.Factory(chunked).createMediaSource(MediaItem.fromUri(r.muxedUrl)), r, token));
+            ytAttempts.add(() -> startYtSource("SD (direct)",
+                    new ProgressiveMediaSource.Factory(plain(r.muxedUrl)).createMediaSource(MediaItem.fromUri(r.muxedUrl)), r, token));
+        }
+        if (r.hlsUrl != null) {
+            ytAttempts.add(() -> startYtSource("HLS",
+                    new HlsMediaSource.Factory(plain(r.hlsUrl)).createMediaSource(MediaItem.fromUri(r.hlsUrl)), r, token));
+        }
+        nextYtAttempt(token);
+    }
+
+    private MediaSource merged(DataSource.Factory f, YtStreams.Result r) {
+        ProgressiveMediaSource.Factory pf = new ProgressiveMediaSource.Factory(f);
+        return new MergingMediaSource(pf.createMediaSource(MediaItem.fromUri(r.videoUrl)),
+                pf.createMediaSource(MediaItem.fromUri(r.audioUrl)));
+    }
+
+    private DataSource.Factory plain(String url) {
+        return new DefaultHttpDataSource.Factory()
+                .setUserAgent(YtStreams.userAgentFor(url))
+                .setAllowCrossProtocolRedirects(true);
+    }
+
+    private void nextYtAttempt(int token) {
+        if (token != playToken) return;
+        if (ytAttempt >= ytAttempts.size()) {
+            if (ytSong != null) playYouTubeEmbed(ytSong, token);
+            return;
+        }
+        ytAttempts.get(ytAttempt++).run();
+    }
+
+    private void startYtSource(String name, MediaSource src, YtStreams.Result r, int token) {
+        if (token != playToken) return;
         try {
-            DataSource.Factory chunked = ChunkedHttpDataSource::new;
-            MediaSource src;
-            if (r.videoUrl != null && r.audioUrl != null) {
-                ProgressiveMediaSource.Factory f = new ProgressiveMediaSource.Factory(chunked);
-                src = new MergingMediaSource(f.createMediaSource(MediaItem.fromUri(r.videoUrl)),
-                        f.createMediaSource(MediaItem.fromUri(r.audioUrl)));
-            } else if (r.muxedUrl != null) {
-                src = new ProgressiveMediaSource.Factory(chunked).createMediaSource(MediaItem.fromUri(r.muxedUrl));
-            } else {
-                src = new HlsMediaSource.Factory(new DefaultHttpDataSource.Factory().setUserAgent(YouTube.UA))
-                        .createMediaSource(MediaItem.fromUri(r.hlsUrl));
-            }
+            ytAttemptName = name;
             mode = Mode.YTNATIVE;
             giveSurfaceToSong();
             ExoPlayer p = exo();
@@ -812,30 +874,34 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             exoToken = token;
             p.setRepeatMode(Player.REPEAT_MODE_OFF);
             p.setVolume(1f);
-            p.setPlaybackParameters(PlaybackParameters.DEFAULT);
             p.setMediaSource(src);
+            applySongParams();
             p.prepare();
             p.play();
-            mode = Mode.YTNATIVE;
-            // If it hasn't started after 25 seconds, try the YouTube web player instead.
+            final int attempt = ytAttempt;
+            // Not started after 20 seconds: try the next way.
             ui.postDelayed(() -> {
-                if (token == playToken && mode == Mode.YTNATIVE && exo != null
+                if (token == playToken && mode == Mode.YTNATIVE && ytAttempt == attempt && exo != null
                         && exo.getPlaybackState() != Player.STATE_READY && exo.getPlaybackState() != Player.STATE_ENDED) {
-                    playYouTubeEmbed(s, token);
+                    lastYtError = name + ": timed out";
+                    stopExo();
+                    nextYtAttempt(token);
                 }
-            }, 25000);
+            }, 20000);
             exo.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY && token == playToken && mode == Mode.YTNATIVE) {
                         introText.setVisibility(View.GONE);
+                        lastYtError = "";
                         showBanner(nowAndNextText() + (r.quality.isEmpty() ? "" : "   [" + r.quality + "]"), 8000);
                         exo.removeListener(this);
                     }
                 }
             });
         } catch (Exception ex) {
-            playYouTubeEmbed(s, token);
+            lastYtError = name + ": " + ex;
+            nextYtAttempt(token);
         }
     }
 
@@ -849,7 +915,8 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         ytToken = token;
         ytSong = s;
         String html = readAsset("web/ytplayer.html").replace("__VIDEO_ID__", s.id);
-        webView.loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "utf-8", null);
+        // YouTube wants embedded players in apps to identify the app (fixes errors 152/153).
+        webView.loadDataWithBaseURL("https://com.diykaraoke.tv/", html, "text/html", "utf-8", null);
         showBanner(nowAndNextText(), 8000);
     }
 
@@ -877,8 +944,9 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         public void error(int code) {
             ui.post(() -> {
                 if (mode != Mode.YOUTUBE || ytToken != playToken) return;
-                failAndSkip(playToken, code == -1 ? "Can't reach YouTube — check the internet — skipping"
-                        : "This YouTube video can't be played (error " + code + ") — skipping");
+                String why = lastYtError.isEmpty() ? "" : "\nIn-app player: " + lastYtError;
+                failAndSkip(playToken, (code == -1 ? "Can't reach YouTube — check the internet — skipping"
+                        : "This YouTube video can't be played (error " + code + ") — skipping") + why);
             });
         }
 
@@ -889,6 +957,9 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
     }
 
     private long audioPosition() {
+        if (mode == Mode.CDG && exo != null && exoUse == ExoUse.SONG) {
+            try { return exo.getCurrentPosition(); } catch (Exception e) { return -1; }
+        }
         MediaPlayer mp = player;
         if (mp == null) return -1;
         try { return mp.getCurrentPosition(); } catch (Exception e) { return -1; }
@@ -925,29 +996,67 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
         });
     }
 
+    /** Applies the current key and tempo to whatever is playing. */
+    private boolean applySongParams() {
+        float pitch = (float) Math.pow(2, semitones / 12.0);
+        try {
+            if (exo != null && exoUse == ExoUse.SONG) {
+                exo.setPlaybackParameters(new PlaybackParameters(tempo, pitch));
+                return true;
+            }
+            if (player != null && Build.VERSION.SDK_INT >= 23) {
+                boolean wasPaused = paused;
+                PlaybackParams pp = player.getPlaybackParams();
+                pp.setSpeed(tempo);
+                pp.setPitch(pitch);
+                player.setPlaybackParams(pp);
+                if (wasPaused) player.pause();
+                return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private boolean songAdjustable() {
+        if (mode == Mode.YOUTUBE) { showToast("Key, tempo and voice removal need the in-app YouTube player — not available for this video"); return false; }
+        if (exoSong() || ((mode == Mode.MIDI) && player != null)) return true;
+        return false;
+    }
+
     @Override
     public void changeKey(int delta) {
         ui.post(() -> {
-            if (mode == Mode.YOUTUBE) { showToast("Key change isn't available for this YouTube video"); return; }
-            int newKey = Math.max(-6, Math.min(6, semitones + delta));
-            float pitch = (float) Math.pow(2, newKey / 12.0);
-            try {
-                if (exoSong()) {
-                    exo.setPlaybackParameters(new PlaybackParameters(1f, pitch));
-                } else if (player != null) {
-                    PlaybackParams pp = player.getPlaybackParams();
-                    pp.setSpeed(1f);
-                    pp.setPitch(pitch);
-                    player.setPlaybackParams(pp);
-                    paused = false;
-                } else {
-                    return;
-                }
-                semitones = newKey;
-                showBanner("Key: " + (semitones > 0 ? "+" : "") + semitones, 2500);
-            } catch (Exception e) {
-                showToast("Key change isn't supported for this song");
+            if (!songAdjustable()) return;
+            int old = semitones;
+            semitones = Math.max(-6, Math.min(6, delta == 0 ? 0 : semitones + delta));
+            if (applySongParams()) showBanner("Key: " + (semitones > 0 ? "+" : "") + semitones, 2500);
+            else { semitones = old; showToast("Key change isn't supported for this song"); }
+        });
+    }
+
+    @Override
+    public void changeTempo(int deltaPercent) {
+        ui.post(() -> {
+            if (!songAdjustable()) return;
+            float old = tempo;
+            int pct = Math.round(tempo * 100) + deltaPercent;
+            if (deltaPercent == 0) pct = 100;
+            tempo = Math.max(50, Math.min(150, pct)) / 100f;
+            if (applySongParams()) showBanner("Tempo: " + Math.round(tempo * 100) + "%", 2500);
+            else { tempo = old; showToast("Tempo change isn't supported for this song"); }
+        });
+    }
+
+    @Override
+    public void toggleVocal() {
+        ui.post(() -> {
+            if (!songAdjustable()) return;
+            if (!exoSong()) { showToast("Voice removal isn't available for MIDI songs"); return; }
+            vocalRemover.setEnabled(!vocalRemover.isEnabled());
+            if (vocalRemover.isEnabled() && !vocalRemover.isStereo()) {
+                showToast("This song is mono — the voice can't be removed");
             }
+            showBanner(vocalRemover.isEnabled() ? "🎤 Voice removed (karaoke mode)" : "🎤 Voice restored", 3000);
         });
     }
 
@@ -958,6 +1067,9 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             o.put("mode", mode.name());
             o.put("paused", paused);
             o.put("key", semitones);
+            o.put("tempo", Math.round(tempo * 100));
+            o.put("vocal", vocalRemover.isEnabled());
+            o.put("ytError", lastYtError);
             o.put("url", serverUrl);
         } catch (Exception ignored) { }
         return o;
@@ -976,12 +1088,12 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
 
     private void togglePauseNow() {
         switch (mode) {
-            case CDG:
             case MIDI:
                 if (player == null) return;
                 if (paused) player.start(); else player.pause();
                 paused = !paused;
                 break;
+            case CDG:
             case VIDEO:
             case YTNATIVE:
                 if (exo == null) return;
@@ -1041,6 +1153,9 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
                     showBanner("Press → again to skip this song", 2500);
                 }
                 return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                if (playing) showSongControls();
+                return true;
             case KeyEvent.KEYCODE_DPAD_UP:
                 if (playing) showBanner(nowAndNextText(), 8000);
                 else rescan();
@@ -1065,6 +1180,33 @@ public class MainActivity extends Activity implements KaraokeServer.Controller, 
             default:
                 return super.dispatchKeyEvent(event);
         }
+    }
+
+    /** Remote ← button: key, tempo and voice controls. Reopens after each choice so you can press several times. */
+    private void showSongControls() {
+        String[] items = {
+                "♯  Key up   (now " + (semitones > 0 ? "+" : "") + semitones + ")",
+                "♭  Key down",
+                "⏩  Tempo faster   (now " + Math.round(tempo * 100) + "%)",
+                "⏪  Tempo slower",
+                vocalRemover.isEnabled() ? "🎤  Restore the voice" : "🎤  Remove the voice (karaoke mode)",
+                "↺  Reset key and tempo",
+                "Close"};
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Song controls")
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0: changeKey(1); break;
+                        case 1: changeKey(-1); break;
+                        case 2: changeTempo(5); break;
+                        case 3: changeTempo(-5); break;
+                        case 4: toggleVocal(); break;
+                        case 5: changeKey(0); changeTempo(0); break;
+                        default: return;
+                    }
+                    ui.postDelayed(this::showSongControls, 300);
+                })
+                .show();
     }
 
     // ---------------------------------------------------------------- TV browser host
